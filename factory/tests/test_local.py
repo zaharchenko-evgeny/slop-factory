@@ -324,7 +324,9 @@ class RunLocalTest(unittest.TestCase):
         self.assertEqual(kinds, ["begin", "harness", "push", "pr-create"])
         harness = next(a for k, a in gh.calls if k == "harness")
         self.assertIn("acceptEdits", harness)
-        self.assertIn("`factory begin implement-medium --issue <the issue number>`", harness[2])  # the Air prompt
+        self.assertIn("`factory begin implement-medium /", harness[2])  # a local run names its own event file
+        self.assertIn("the ticket (7)", harness[2])
+        self.assertIn("never take the ticket from `.factory/begin.json`", harness[2])
         self.assertIn(["-B", "ez/7-add-x"], [a[a.index("-B"):a.index("-B") + 2] for k, a in gh.calls if k == "checkout" and "-B" in a])
         create = next(a for k, a in gh.calls if k == "pr-create")
         self.assertEqual(create[create.index("--head") + 1], "ez/7-add-x")

@@ -25,8 +25,27 @@ DEFAULT_ALLOW = ("github.com", "api.github.com")
 SECRET_SERVICES = {"GITHUB_TOKEN": "github", "ANTHROPIC_API_KEY": "anthropic", "OPENAI_API_KEY": "openai"}
 SENTINEL_KEYS = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}  # shell sandboxes do not export these; proxy swaps header
 NAME_EPOCH_RE = re.compile(rf"^{PREFIX}[^-]+-(\d{{10,}})(?:-[\w.-]+)?$")
+HOST_ALIAS = "host.docker.internal"  # how a sandbox names the host's loopback
+HOST_ALIAS_FILES = {"models.json"}  # a provider map may name a proxy on the host's 127.0.0.1
 _BUILD_LOCK = threading.Lock()
 _PUT_SEQ = itertools.count(1)
+
+
+def _host_alias_file(path):
+    """A staged copy of a provider map (`models.json`) that names the host's loopback as HOST_ALIAS, else None.
+
+    A sandbox has its own `127.0.0.1`, so a provider on the host (the JetBrains Central proxy, a local Ollama) is
+    reachable only through the host alias, which `prepare` allows. Any other file is copied unchanged.
+    """
+    if path.name not in HOST_ALIAS_FILES or not path.is_file():
+        return None
+    text = path.read_text(errors="replace")
+    fixed = re.sub(r"(?<![\w.])(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/\"'])", HOST_ALIAS, text)
+    if fixed == text:
+        return None
+    staged = Path(tempfile.mkdtemp(prefix="factory-host-alias-")) / path.name
+    staged.write_text(fixed)
+    return staged
 
 
 def _decode(data):
@@ -226,7 +245,8 @@ class Executor:
                 raise RuntimeError(f"sbx put merge failed: {(merged.stderr or merged.stdout)[-300:]}")
             return
         self.exec(handle, ["mkdir", "-p", str(Path(dst).parent)])
-        done = self.sbx("cp", str(src), f"{handle}:{dst}")
+        local_host = _host_alias_file(src_path)
+        done = self.sbx("cp", str(local_host or src), f"{handle}:{dst}")
         if done.returncode:
             raise RuntimeError(f"sbx cp failed: {(done.stderr or done.stdout)[-300:]}")
 

@@ -290,6 +290,22 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(run2.calls[0][-2:], ["-p", "/work"])
             self.assertEqual(run2.calls[1], ["sbx", "cp", str(src_file), "s:/work/event.json"])
 
+    def test_put_names_the_host_loopback_in_a_provider_map_only(self):
+        """A sandbox has its own 127.0.0.1: pi's models.json must reach a provider on the host's loopback."""
+        with tempfile.TemporaryDirectory() as d:
+            models = Path(d) / "models.json"
+            models.write_text(json.dumps({"providers": {"self-hosted": {"baseUrl": "http://127.0.0.1:19580/openai/v1"}}}))
+            auth = Path(d) / "auth.json"
+            auth.write_text(json.dumps({"anthropic": {"baseUrl": "http://127.0.0.1:1"}}))
+            run = Fake()
+            Sandbox({}, run).put("s", models, "/home/agent/.pi/agent/models.json")
+            copied = Path(run.calls[1][2])
+            self.assertNotEqual(copied, models)
+            self.assertIn("http://host.docker.internal:19580/openai/v1", copied.read_text())
+            run2 = Fake()
+            Sandbox({}, run2).put("s", auth, "/home/agent/.pi/agent/auth.json")
+            self.assertEqual(run2.calls[1][2], str(auth))  # anything else is copied as it is
+
     def test_context_option_sets_build_context_and_probes_missing_dir(self):
         which = lambda n: f"/x/{n}"  # noqa: E731
         with tempfile.TemporaryDirectory() as d:

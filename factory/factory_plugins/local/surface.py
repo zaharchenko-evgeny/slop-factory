@@ -814,7 +814,8 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
                     box(["sh", "-c", f'cd {shlex.quote(tree(primary))} && ex="$(git rev-parse --git-path info/exclude)" && '
                          f'mkdir -p "$(dirname "$ex")" && grep -qxF ".mcp.json" "$ex" 2>/dev/null || echo ".mcp.json" >> "$ex"'])
             others = "".join(f"\n- `{n}`: `{tree(n)}`" for n in names if n != primary)
-            prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"]) + _local_workspace_note(
+            prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"],
+                                             payload=event_dst, ticket=ticket) + _local_workspace_note(
                 box_paths["team"], rn.skill_dir, others, isolated=True)
             target = f"{tree(primary)}/{rn.skill_dir}"
             ex.put(handle, skills_dir, target)
@@ -932,7 +933,8 @@ def run_event(entry, payload, state, config, graph, run):
         model = local_model(config, entry["tier"])
         harness = role_harness(config, node["role"], entry["focus"], entry["tier"])
         rn = runner(harness, config)
-        prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"]) + _local_workspace_note(
+        prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"],
+                                         payload=str(event.resolve()), ticket=ticket) + _local_workspace_note(
             state["factory"], rn.skill_dir, others, isolated=False)
         install_skills(run, node["role"], harness, trees[primary], sources=sources)
         done = ex.exec(None, rn.command(prompt, model, write, isolated=False), cwd=trees[primary],
