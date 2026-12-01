@@ -15,7 +15,8 @@ from factory_plugins.github import wake
 
 def probes(settings, env, run, *, repo, risk_label, run_id="doctor", environ=os.environ, **_):
     """Hook `doctor.probes`: the repository probes, the comment wake files and the project write token."""
-    results = repo_probes(repo, run, risk_label, run_id, base=default_branch(settings, repo))
+    results = expected_ci_denials(repo_probes(repo, run, risk_label, run_id, base=default_branch(settings, repo)),
+                                  settings, env)
     from factory_plugins.github import heartbeat
     if heartbeat.applies(settings):
         results.append(heartbeat.doctor_probe(settings, run))
@@ -27,6 +28,7 @@ def probes(settings, env, run, *, repo, risk_label, run_id="doctor", environ=os.
 
 
 PERMISSION = {"read:check-runs": "checks", "read:commit-statuses": "statuses"}
+SAME_PERMISSION = "same missing app permission as above"
 
 
 def missing_permission(results):
@@ -35,11 +37,27 @@ def missing_permission(results):
     lost = [r for r in results if r["probe"] in PERMISSION and r["result"] == "denied"
             and ("403" in r["detail"] or "not accessible" in r["detail"])]
     for r in lost[1:]:
-        r["detail"] = "same missing app permission as above"
+        r["detail"] = SAME_PERMISSION
     if lost:
         names = " and ".join(f"`{PERMISSION[r['probe']]}: read`" for r in lost)
         lost[0]["detail"] = (f"the GitHub app lacks {names}; set `ci.workflow` for Actions CI "
                              f"(read from the Actions API); a commit status reads unknown. {lost[0]['detail']}")[:400]
+
+
+def expected_ci_denials(results, settings, env):
+    """A 403 on `read:check-runs` or `read:commit-statuses` is `skipped` (no ticket) when environment `env` reads its CI
+    only from an Actions workflow (`ci.workflow`, no `ci.checks`): the gate then needs neither permission (#1424,
+    #1619). With `ci.checks` named, or no `ci`, the gate needs them and the result stays `denied`."""
+    ci = (((settings.get("environments") or {}).get(env) or {}).get("ci")) or {}
+    if not ci.get("workflow") or ci.get("checks"):
+        return results
+    for r in results:
+        if r["probe"] in PERMISSION and r["result"] == "denied" and \
+                any(m in r["detail"] for m in ("403", "not accessible", SAME_PERMISSION)):
+            r["result"] = "skipped"
+            r["detail"] = (f"the GitHub app lacks `{PERMISSION[r['probe']]}: read`; not needed: CI is read from Actions "
+                           f"workflow `{ci['workflow']}` (ci.workflow)")[:200]
+    return results
 
 
 def run_log(api, run, repo):
