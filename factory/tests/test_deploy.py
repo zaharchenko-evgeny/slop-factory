@@ -1410,6 +1410,15 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(a["triggerVcs"], [{"outputBehaviour": "read-only"}])
         self.assertIn("factory begin reconcile`", a["prompt"])
 
+    def test_a_repository_on_another_host_keeps_its_url_and_provider(self):  # #1631
+        space = "https://code.jetbrains.team/p/ij/repositories/ultimate-teamcity-config"
+        self.assertEqual(deploy.repository({"url": space}), {
+            "fullName": "ij/ultimate-teamcity-config", "cloneUrl": space + ".git", "browseUrl": space,
+            "provider": "other"})
+        self.assertEqual(deploy.repository({"url": "https://github.com/JetBrains/jbeval"}), {
+            "fullName": "JetBrains/jbeval", "cloneUrl": "https://github.com/JetBrains/jbeval.git",
+            "browseUrl": "https://github.com/JetBrains/jbeval", "provider": "github"})
+
     def test_air_shape_and_no_github_token(self):
         a = self.by["[Slop factory] intake"]
         t = a["triggers"][0]

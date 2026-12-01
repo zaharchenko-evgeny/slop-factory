@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 import lease
+import repo_ref
 from tag import has_tag
 from ports.system import Effect
 
@@ -52,7 +53,7 @@ def tracker_repositories(tracker):
     else the one `repository`."""
     listed = tracker.get("repositories")
     listed = listed if isinstance(listed, list) else [tracker["repository"]] if tracker.get("repository") else []
-    return list(dict.fromkeys("/".join(str(r).removesuffix(".git").rstrip("/").split("/")[-2:]) for r in listed
+    return list(dict.fromkeys(repo_ref.key(r) for r in listed
                               if isinstance(r, str)))
 
 

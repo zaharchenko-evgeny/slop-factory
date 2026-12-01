@@ -13,6 +13,7 @@ import yaml
 
 import effects
 import plugins  # ADR-0026: a plugin's code is imported when the core calls it
+import repo_ref
 import scopes
 
 FACTORY = "factory.yaml"
@@ -36,8 +37,13 @@ def present(root):
 
 
 def full_name(url):
-    """`owner/repo` of a repository URL or name."""
-    return "/".join(str(url).removesuffix(".git").rstrip("/").split("/")[-2:])
+    """`owner/repo` (GitHub) or `<project>/<repo>` (JetBrains Space) of a repository URL or name (repo_ref.key)."""
+    return repo_ref.key(url)
+
+
+def repo_url(repo):
+    """The https URL a repository spelling clones and browses (repo_ref.url)."""
+    return repo_ref.url(repo)
 
 
 def code_repos(defn):
@@ -182,10 +188,12 @@ def _layered(defn, kind, env, entry):
 
 
 def repositories(defn, env_name):
-    """The repositories of environment `env_name` in order, each `{repo, write, token, tracker, vcs}`: its full name, whether
+    """The repositories of environment `env_name` in order, each `{repo, url, write, token, tracker, vcs}`: its key,
+    the https URL it clones and browses, whether
     runs may push to it, the secret of its `token` (or None), and its layered blocks (`tracker` None: context only, no tickets)."""
     env = ((defn["factory"].get("environments") or {}).get(env_name)) or {}
-    return [{"repo": full_name(r["repo"]), "write": r.get("write") is True, "token": r.get("token"),
+    return [{"repo": full_name(r["repo"]), "url": repo_url(r["repo"]), "write": r.get("write") is True,
+             "token": r.get("token"),
              "tracker": _layered(defn, "tracker", env, r), "vcs": _layered(defn, "vcs", env, r)}
             for r in env.get("repositories") or [] if isinstance(r, dict) and r.get("repo")]
 
@@ -300,6 +308,7 @@ def _repository_errors(defn):
     """The ADR-0027 checks: `write` is a boolean, each block's adapter is provided and valid, no two repositories
     share a tracker place, and no node hears one place from two environments."""
     f, errs, places = defn["factory"], [], {}
+    seen = {}  # repository key -> the spelling that first named it (#1631)
     # a repository's own tracker block (its issues, or a project and `scope`) says where its tickets are; these
     # repeat it per repository (YouTrack per-repository stage tags, a project per repository)
     blocks = [("tracker", f.get("tracker"))] + [(f"environments.{e}.tracker", (s or {}).get("tracker"))
@@ -314,6 +323,16 @@ def _repository_errors(defn):
                 errs.append(f"bad-write: environments.{e}: {r.get('repo')}: `write` is true or false")
             if isinstance(r, dict) and "token" in r and not (isinstance(r["token"], str) and r["token"]):
                 errs.append(f"bad-token: environments.{e}: {r.get('repo')}: `token` is the name of a secret")
+            if not (isinstance(r, dict) and r.get("repo")):
+                continue
+            # #1631: a repository is `owner/repo` (GitHub) or the https URL of any host, e.g. a JetBrains Space
+            # repository; the git URL is what Air clones, the key (`owner/repo`, or `<project>/<repo>`) its identity.
+            if not repo_ref.valid(r["repo"]):
+                errs.append(f"bad-repository: environments.{e}: {r['repo']}: a repository is `owner/repo` or an https git URL")
+            if r.get("write") is True and repo_ref.host(r["repo"]) != "github.com":
+                errs.append(f"write-not-github: environments.{e}: {r['repo']}: a run pushes only to a GitHub repository")
+            if seen.setdefault(full_name(r["repo"]), r["repo"]) != r["repo"]:
+                errs.append(f"duplicate-repository: {full_name(r['repo'])}: {seen[full_name(r['repo'])]} and {r['repo']}")
         for r in repositories(defn, e):
             where = f"environments.{e}: {r['repo']}"
             for kind in ("tracker", "vcs"):
@@ -1101,23 +1120,25 @@ def to_project(defn):
     names, repositories = {}, []
     for e in envs.values():
         for r in e.get("repositories") or []:
-            if r["repo"] not in names:
-                names[r["repo"]] = r["repo"].split("/")[-1]
-                repositories.append({"name": names[r["repo"]], "url": f"https://github.com/{r['repo']}",
+            key = full_name(r["repo"])
+            if key not in names:
+                names[key] = key.split("/")[-1]
+                repositories.append({"name": names[key], "url": repo_url(r["repo"]),
                                      "default_branch": r.get("default_branch", "main"),
-                                     "role": "primary" if r["repo"] == primary else "project"})
+                                     "role": "primary" if key == full_name(primary) else "project"})
     environments = {}
     for en, e in envs.items():
         repos = e.get("repositories") or []
+        keys = [full_name(r["repo"]) for r in repos]
         help_ = environment_secrets(defn, en)
         new_model = adopted(defn)
         written = {r["repo"] for r in env_repositories(defn, en) if r["write"]} if new_model else \
             {r for name in nodes if (nodes[name].get("environment") or default_env) == en for r in node_writes(defn, name)}
-        tokens = {names[r["repo"]]: r["token"] for r in repos if isinstance(r, dict) and isinstance(r.get("token"), str) and r["token"]}
-        environments[en] = {"repositories": [names[r["repo"]] for r in repos], "secrets": list(help_),
+        tokens = {names[k]: r["token"] for k, r in zip(keys, repos) if isinstance(r, dict) and isinstance(r.get("token"), str) and r["token"]}
+        environments[en] = {"repositories": [names[k] for k in keys], "secrets": list(help_),
                             **({"tokens": tokens} if tokens else {}),  # a repository's write token secret (ADR-0027)
                             # where the gate may write in this environment (#994): what its nodes write (ADR-0024)
-                            "writable": [names[r["repo"]] for r in repos if full_name(r["repo"]) in written],
+                            "writable": [names[k] for k in keys if k in written],
                             "secret_help": help_,
                             **({"roles": list(e["roles"])} if e.get("roles") else {}),  # #1377: used outside the workflow
                             "domains": list(e.get("domains") or []), "vm": e.get("vm", "default"), "startup": STARTUP,

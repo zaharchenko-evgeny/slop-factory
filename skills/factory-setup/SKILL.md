@@ -47,10 +47,11 @@ the user approves a plan. The layout is the engine's ADR-0021:
 
 Ask, one round at a time, with a recommended answer for each question:
 
-1. Repositories: every code repository (`owner/repo`, default branch), and the
-   team repository that holds this definition and the knowledge base.
-   Recommended: one code repository. Use several only when one workflow covers
-   them.
+1. Repositories: every code repository (its git URL or `owner/repo`, default
+   branch), and the team repository that holds this definition and the
+   knowledge base. Recommended: one code repository. Use several only when one
+   workflow covers them. A repository on another host than GitHub (for example
+   a JetBrains Space checkout) is read-only context: `write` is GitHub only.
 2. Tracker and project (see `references/trackers.md`). With several code
    repositories:
    - GitHub: tickets live in the repository they change. `tracker.repositories`

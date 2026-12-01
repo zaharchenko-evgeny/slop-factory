@@ -17,6 +17,7 @@ has none of this: its one top-level tracker, as before.
 - `ScopedTracker`: the gate's tracker over the project environments: each ticket goes to its environment's tracker.
 """
 import plugins
+import repo_ref
 
 SYSTEM_KEYS = ("adapter", "repository", "url", "project", "token_env", "done_state", "repository_field", "bot_logins",
                "scope", "repositories", "projects", "state_mirror", "state_mirror_field", "state_rules")
@@ -164,7 +165,7 @@ def env_repositories(config, env):
     out = []
     for r in ((config.get("environments") or {}).get(env) or {}).get("repositories") or []:
         url = urls.get(r, r) if isinstance(r, str) else r.get("repo", "")
-        out.append("/".join(str(url).rstrip("/").removesuffix(".git").split("/")[-2:]).lower())
+        out.append(repo_ref.key(url).lower())
     return out
 
 

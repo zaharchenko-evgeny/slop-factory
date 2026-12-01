@@ -36,7 +36,19 @@ Option 2.
 
 1. **Repositories.** `environments.<env>.repositories` is a list of
    `{repo, write, tracker, vcs}`:
-   - `write`: whether runs may push to it (default `false`);
+   - `repo`: the repository, as the full git URL of its host
+     (`https://github.com/JetBrains/jbeval`,
+     `https://code.jetbrains.team/p/ij/repositories/ultimate-teamcity-config`)
+     or as an `owner/repo` name, which is shorthand for its GitHub URL (#1631).
+     Its key — what the engine compares for a checkout, a ticket place and a
+     writable repository — is `owner/repo`, or `<project>/<repo>` for a Space
+     URL (`repo_ref.key`); Air clones and browses the URL. `repo_ref.valid`
+     accepts only an https URL of a repository or an `owner/repo` name, and
+     `factory validate` reports `bad-repository` otherwise;
+   - `write`: whether runs may push to it (default `false`). Only a GitHub
+     repository can be written: Air creates and pushes pull requests on
+     GitHub, so `write: true` elsewhere fails `factory validate`
+     (`write-not-github`);
    - `tracker`: an adapter block, or `none` (context only, no tickets);
    - `vcs`: an adapter block;
    - `token`: the name of the secret that holds the gate's write token for
