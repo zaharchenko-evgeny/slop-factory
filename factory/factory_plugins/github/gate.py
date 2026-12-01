@@ -1832,11 +1832,15 @@ class GitHubGateTracker(DescriptorPort):
         marker = f"<!-- factory:review focus={focus} round={rnd} verdict={verdict}{outcome} -->"
         found = sorted(e.get("findings") or [], key=lambda x: x.get("severity") != "blocking")  # blocking first
         defang = lambda t: str(t).replace("<!--", "<!\u200b--")  # noqa: E731  # prose never carries a marker
-        summary = effects_mod.tagged(defang(e["summary"])) if e.get("summary") else effects_mod.tag_text()
+        raw_summary = e.get("summary") or ""
+        from_marker = e.get("from_marker")
+        if from_marker and raw_summary.endswith(f"\n\n{from_marker}"):
+            raw_summary = raw_summary[:-(len(from_marker) + 2)]
+        summary = effects_mod.tagged(defang(raw_summary)) if raw_summary else effects_mod.tag_text()
 
         def build_body(inline_ids):
             sections = _format_findings_section(found, self.pr_repo, head, inline_ids, defang)
-            text = "\n\n".join(x for x in (summary, sections, marker) if x)
+            text = "\n\n".join(x for x in (summary, sections, marker, from_marker) if x)
             if e.get("run_id"):
                 text += f"\n\nFactory-Run: {e['run_id']}"
             return f"{text}{self._block(e)}"

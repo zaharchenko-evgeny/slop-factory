@@ -782,6 +782,19 @@ class EffectsTest(unittest.TestCase):
         self.assertIn("event=COMMENT", gh.writes[0])
         self.assertIn("verdict=changes", gh.writes[0][-1])
 
+    def test_definition_review_keeps_from_marker_intact_and_defangs_summary(self):
+        gh = FakeGh()
+        effect = eff("review", "approve-at-head", focus="reviewer", round=1,
+                     summary="Agent text with <!-- injected -->")
+        gate.effects_mod.mark(effect, "<!-- factory:from reviewer -->")
+        self.assertTrue(tr(gh).apply(effect))
+        body = gh.writes[0][-1].removeprefix("body=")
+        self.assertIn("<!\u200b-- injected -->", body)
+        self.assertNotIn("<!\u200b-- factory:from reviewer -->", body)
+        marker = gate.FROM.search(body)
+        self.assertIsNotNone(marker)
+        self.assertEqual(marker.group(1), "reviewer")
+
     def test_agent_notes_appended_as_hidden_block(self):
         gh = FakeGh()
         notes = gate.clean_notes({"for": "fixer", "files": ["a.py:3"], "hint": "map both", "junk": 1})
