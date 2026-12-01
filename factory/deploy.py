@@ -24,6 +24,7 @@ import config as config_mod
 import definition
 import plugins
 import project as project_mod
+import repo_ref
 import scopes as scopes_mod
 import surfaces
 import vocab
@@ -198,8 +199,8 @@ def trigger(text: str, tier: str | None, pr_author: str | None = None, focus: st
 def repository(r: dict) -> dict:
     """The `repository` input of create_automation from a repository of the compiled config."""
     url = r["url"].rstrip("/")
-    return {"fullName": "/".join(url.split("/")[-2:]), "cloneUrl": url + ".git", "browseUrl": url,
-            "provider": "github" if "github.com" in url else "other"}
+    return {"fullName": definition.full_name(url), "cloneUrl": url + ".git", "browseUrl": url,
+            "provider": "github" if repo_ref.host(url) == "github.com" else "other"}
 
 
 INSTALLED_FACTORY = (" Run the installed `factory` command (`command -v factory`); never `uv run`, `python` or a path "

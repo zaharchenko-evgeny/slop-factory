@@ -25,8 +25,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import effects  # noqa: E402
-import nodes as nodes_mod  # noqa: E402
+import nodes as nodes_mod
 import plugins  # noqa: E402
+import repo_ref  # noqa: E402
 
 BASE_TOOLS = ("gh", "uv")
 
@@ -406,7 +407,7 @@ def ticket_repository(settings, env=None, defn=None, own=None):
     (FACTORY_ENV, FACTORY_ENV_REPOSITORY); with one, `own` is used as given. `tracker.factory_tickets: team` files every
     environment's tickets in the team repository instead (#1623); the doctor's repository probes then run there too."""
     if settings["tracker"].get("factory_tickets") == "team" and settings.get("team_repository"):
-        return "/".join(settings["team_repository"].rstrip("/").removesuffix(".git").split("/")[-2:])  # #1623
+        return repo_ref.key(settings["team_repository"])  # #1623
     if env is None:
         env, own = os.environ.get("FACTORY_ENV"), os.environ.get("FACTORY_ENV_REPOSITORY")
     if env and settings["tracker"].get("adapter") not in (None, "github-issues"):

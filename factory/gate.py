@@ -43,6 +43,7 @@ from gate_port import REF, MemorySystem, number_of, split_ticket, ticket_from_re
 import vocab  # noqa: E402
 import definition  # noqa: E402
 import plugins  # noqa: E402  (ADR-0026: a plugin's code is imported when the core calls it)
+import repo_ref  # noqa: E402
 import scopes  # noqa: E402
 
 ROOT = nodes_mod.ROOT
@@ -231,7 +232,7 @@ def env_descriptor(config, env):
     out = {**{k: v for k, v in config.items() if k != "vcs"}, "tracker": scopes.project_envs(config)[env],
            "repositories": repos, "code_host": config_mod.vcs(config, env)}  # the environment's vcs (#1070)
     if main:
-        out["code_host"] = {**out["code_host"], "repository": "/".join(main.rstrip("/").split("/")[-2:])}
+        out["code_host"] = {**out["code_host"], "repository": repo_ref.key(main)}
     return out
 
 
@@ -298,7 +299,7 @@ def place_systems(config, key, **runners):
         vcs_cls = vcs_class(config, config_mod.vcs(config))
         return beside(tracker, vcs_cls.from_config(**({"run": tracker.run} if hasattr(tracker, "run") else {})))
     place = next(p for p in config["ticket_places"] if place_key(config["ticket_places"], p) == key)
-    by = {"/".join(r["url"].rstrip("/").split("/")[-2:]).lower(): r for r in config.get("repositories") or []}
+    by = {repo_ref.key(r["url"]).lower(): r for r in config.get("repositories") or []}
     repos = [{**by[n.lower()], "role": "primary" if i == 0 else "project"} for i, n in enumerate(place["repositories"])
              if n.lower() in by]
     tracker_block = scopes.merged(config, place["tracker"])
@@ -322,7 +323,7 @@ def run_place(config, env, keys):
     """The ticket place the run's environment `env` owns: its writable repository's, when that is one of `keys`
     (#1330). An environment that writes nothing (intake) owns no place and sees every place's tickets."""
     writable = ((config.get("environments") or {}).get(env) or {}).get("writable") or []
-    full = {r.get("name"): "/".join(r["url"].rstrip("/").split("/")[-2:]) for r in config.get("repositories") or []}
+    full = {r.get("name"): repo_ref.key(r["url"]) for r in config.get("repositories") or []}
     for name in writable:
         prefix = f"place:{full.get(name, name)}"
         key = next((key for key, block in keys.items() if (key == prefix or key.startswith(f"{prefix}#"))

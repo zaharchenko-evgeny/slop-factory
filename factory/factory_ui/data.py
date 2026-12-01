@@ -16,6 +16,7 @@ import config as config_mod
 import derive
 import gate
 import nodes as nodes_mod
+import repo_ref
 import scopes
 from factory_plugins.local.surface import plan_local, poll
 from gate_port import split_ticket, ticket_from_ref
@@ -258,7 +259,7 @@ def configure_ui_ci(tracker, config):
     """Set CI checks for the repository that supplies this tracker view's PRs."""
     if not hasattr(tracker, 'ci_checks'):
         return
-    urls = {r['name']: '/'.join(r['url'].rstrip('/').split('/')[-2:]).lower()
+    urls = {r['name']: repo_ref.key(r['url']).lower()
             for r in config.get('repositories') or []}
     pr_repo = str(getattr(tracker, 'pr_repo', '') or '').lower()
     for settings in (config.get('environments') or {}).values():

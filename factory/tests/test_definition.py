@@ -211,6 +211,35 @@ class DefinitionTest(unittest.TestCase):
         self.edit("factory.yaml", lambda f: self._envs(f, engine=[(MAIN, {"write": True}), (OTHER, {"tracker": "none"})]))
         self.assertIsNone(definition.repositories(definition.load(self.root), "engine")[1]["tracker"])
 
+    def test_a_repository_spelled_as_a_git_url_keeps_its_host(self):  # #1631
+        space = "https://code.jetbrains.team/p/ij/repositories/ultimate-teamcity-config"
+        self.edit("factory.yaml", lambda f: f["environments"]["engine"]["repositories"].append(
+            {"repo": space, "tracker": "none"}))
+        self.assertEqual(self.errors(), [])
+        defn = definition.load(self.root)
+        got = definition.repositories(defn, "engine")[-1]
+        self.assertEqual((got["repo"], got["url"], got["tracker"]), ("ij/ultimate-teamcity-config", space, None))
+        compiled, _ = definition.to_project(defn)
+        entry = next(r for r in compiled["repositories"] if r["name"] == "ultimate-teamcity-config")
+        self.assertEqual((entry["url"], entry["role"]), (space, "project"))
+        self.assertEqual(compiled["environments"]["engine"]["repositories"][-2:], ["slop-eval-factory", "ultimate-teamcity-config"])
+
+    def test_only_a_github_repository_is_written(self):  # #1631
+        space = "https://code.jetbrains.team/p/ij/repositories/ultimate-teamcity-config"
+        self.edit("factory.yaml", lambda f: self._envs(f, engine=[(space, {"write": True, "tracker": "none"})]))
+        self.assertError(f"write-not-github: environments.engine: {space}:")
+
+    def test_a_repository_spelling_that_is_no_url_is_refused(self):  # #1631
+        for spelling in ("git@github.com:o/r.git", "ssh://git@host/o/r", "jbeval"):
+            with self.subTest(spelling=spelling):
+                self.edit("factory.yaml", lambda f, s=spelling: self._envs(f, engine=[(s, {"tracker": "none"})]))
+                self.assertError(f"bad-repository: environments.engine: {spelling}:")
+
+    def test_two_spellings_of_one_repository_are_refused(self):  # #1631
+        self.edit("factory.yaml", lambda f: self._envs(
+            f, engine=[(MAIN, {"write": True})], other=[(f"https://github.com/{MAIN}", {"tracker": "none"})]))
+        self.assertError(f"duplicate-repository: {MAIN}:")
+
     def test_copies_per_environment_and_listened_repository(self):
         self.edit("factory.yaml", lambda f: self._envs(
             f, engine=[(MAIN, {"write": True}), (OTHER, {"token": "T"})], team=[(OTHER, {"write": True}), (MAIN, {"tracker": "none"})],

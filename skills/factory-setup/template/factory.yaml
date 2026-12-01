@@ -148,7 +148,7 @@ agents:
 environments:
   main:                           # tickets and PRs of the project
     repositories:
-      - repo: {{CODE_REPOSITORIES}}
+      - repo: {{CODE_REPOSITORIES}}   # a git URL, or `owner/repo` for GitHub
     ci: { workflow: {{CI_WORKFLOW}} }   # `ci: failed` = Air workflow_run.failed for this workflow
     domains: [github.com, api.github.com, objects.githubusercontent.com, release-assets.githubusercontent.com,
               "*.blob.core.windows.net", pypi.org, files.pythonhosted.org]
