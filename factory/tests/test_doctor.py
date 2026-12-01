@@ -131,6 +131,36 @@ class YouTrackDoctorTest(unittest.TestCase):
         self.assertEqual([r["result"] for r in got], ["missing"])
 
 
+class EnvRepositoryTest(unittest.TestCase):
+    """#1612: a YouTrack team's environment with no GitHub Issues repository probes and files in its own writable
+    repository, which its token reaches, not in the code host."""
+    DEFN = {"factory": {"tracker": {"adapter": "youtrack", "project": "LME"}, "environments": {
+        "harbor-infra": {"repositories": [{"repo": "https://github.com/JetBrains/harbor-infra.git", "write": True},
+                                          {"repo": "JetBrains/jbeval"}]},
+        "read-only": {"repositories": [{"repo": "JetBrains/harbor-infra"}]}}}}
+    SETTINGS = {"tracker": {"adapter": "youtrack"}, "code_host": {"repository": "JetBrains/jbeval"}}
+
+    def repository(self, environ, settings=None):
+        with mock.patch.dict(os.environ, environ):
+            if "FACTORY_ENV_REPOSITORY" not in environ:
+                os.environ.pop("FACTORY_ENV_REPOSITORY", None)
+            return doctor.ticket_repository(settings or self.SETTINGS, None, self.DEFN)
+
+    def test_the_writable_env_repository_wins_over_the_code_host(self):
+        got = self.repository({"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "jetbrains/harbor-infra"})
+        self.assertEqual(got, "JetBrains/harbor-infra")
+
+    def test_an_env_repository_that_is_not_writable_keeps_the_old_fallback(self):
+        self.assertEqual(self.repository({"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/other"}),
+                         "JetBrains/jbeval")
+        tracker_repo = {**self.SETTINGS, "tracker": {"adapter": "youtrack", "repository": "me/tickets"}}
+        self.assertEqual(self.repository({"FACTORY_ENV": "read-only", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"},
+                                         tracker_repo), "me/tickets")
+
+    def test_unset_env_repository_keeps_the_code_host(self):
+        self.assertEqual(self.repository({"FACTORY_ENV": "harbor-infra"}), "JetBrains/jbeval")
+
+
 class ProjectWriteProbeTest(unittest.TestCase):
     SETTINGS = {"repositories": [
         {"name": "main", "url": "https://github.com/o/r", "role": "primary"},

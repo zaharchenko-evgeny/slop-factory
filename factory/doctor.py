@@ -305,14 +305,18 @@ def report_engine(repo, results, run, run_id="doctor"):
 def ticket_repository(settings, env=None, defn=None):
     """The GitHub repository the doctor and reconcile file their tickets in: `tracker.repository`, else the code host.
     When the team's tracker is not GitHub Issues, environment `env` (FACTORY_ENV) with a GitHub Issues repository files
-    there: the run's token reaches it, the code host can be in another organization (offline-eval-factory#90)."""
+    there: the run's token reaches it, the code host can be in another organization (offline-eval-factory#90).
+    Without one, it files in its own repository ($FACTORY_ENV_REPOSITORY) when that is a `write: true` repository of
+    `env`: Air's token reaches it, the code host's may not (#1612)."""
     env = os.environ.get("FACTORY_ENV") if env is None else env
     if env and settings["tracker"].get("adapter") not in (None, "github-issues"):
         import definition
         if defn is None and definition.present(config.team_root()):
             defn = definition.load(config.team_root())
-        home = next((r["repo"] for r in (definition.repositories(defn, env) if defn else [])
-                     if (r["tracker"] or {}).get("adapter") == "github-issues"), None)
+        repos = definition.repositories(defn, env) if defn else []
+        home = next((r["repo"] for r in repos if (r["tracker"] or {}).get("adapter") == "github-issues"), None)
+        own = definition.full_name(os.environ.get("FACTORY_ENV_REPOSITORY") or "").lower()
+        home = home or next((r["repo"] for r in repos if own and r["write"] and r["repo"].lower() == own), None)
         if home:
             return home
     return settings["tracker"].get("repository") or config.vcs(settings)["repository"]
