@@ -373,12 +373,14 @@ class BeginEndTest(unittest.TestCase):
 
     def test_end_refuses_escaped_newline_outside_code(self):
         bs = "\\n"
-        bad = [f"Line 1{bs}{bs}Line 2", f"a{bs}b", f"`x` then{bs}more", f"```\n{bs}\n```{bs}after", f"`{bs}` and {bs}"]
-        good = ["Line 1\n\nLine 2", f"literal `{bs}` here", f"``a{bs}b`` ok", f"```\nprint('{bs}')\n```", "", f"~~~\n{bs}\n~~~"]
+        bad = [f"Line 1{bs}{bs}Line 2", f"a{bs}b", f"`x` then{bs}more", f"```\n{bs}\n```\n{bs}after", f"`{bs}` and {bs}",
+               f"a ~~~ b{bs}c", f"a ``` b{bs}c", f"\\`x\\`{bs}", f"```\nx\n``` y\n```\n{bs}", f"`a\\` {bs} `b`", f"    ```\n{bs}"]
+        good = ["Line 1\n\nLine 2", f"literal `{bs}` here", f"``a{bs}b`` ok", f"```\nprint('{bs}')\n```", "", f"~~~\n{bs}\n~~~",
+                f"  ```py\n{bs}\n  ```", f"````\n```\n{bs}\n````", f"`a\\` ok `{bs}`"]
         self.tracker()
         self.assertEqual(self.run_cli("begin", "implement-medium", "event.json", "--tracker", "memory:tickets.json")[0], 0)
         for opt in ("--summary", "--reason", "--message", "--blocking"):
-            wrap = (lambda t: f"B1 f.py:1 {t} | case: x") if opt == "--blocking" else (lambda t: t)
+            wrap = (lambda t: f"B1 f.py:1 x | case: y\n{t}") if opt == "--blocking" else (lambda t: t)
             for text in bad:
                 code, out = self.run_cli("end", "done-low", opt, wrap(text))
                 self.assertEqual(code, 2, (opt, text, out))

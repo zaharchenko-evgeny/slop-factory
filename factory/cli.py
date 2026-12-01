@@ -166,12 +166,46 @@ def id_and(text, form):
     return parts[0], parts[1].strip()
 
 
-CODE_SPAN = re.compile(r"(`{3,}|~{3,}).*?(?:\1|\Z)|(`+).+?\2", re.S)
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+TICKS = re.compile(r"`+")
+
+
+def outside_code(text):
+    """`text` without fenced blocks (a fence starts a line, indented at most 3 spaces; the same character closes it
+    on a line of its own, at least as long) and inline code spans (a backtick run closed by a run of the same
+    length; a backslash-escaped backtick opens nothing). An unclosed fence runs to the end."""
+    prose, fence = [], None
+    for line in text.split("\n"):
+        if fence:
+            if re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                fence = None
+            continue
+        if m := FENCE.match(line):
+            if m[1][0] == "~" or "`" not in line[m.end():]:
+                fence = m[1]
+                continue
+        prose.append(line)
+    text, out, i = "\n".join(prose), [], 0
+    while i < len(text):
+        if text[i] == "\\" and text[i + 1:i + 2] == "`":
+            out.append(text[i:i + 2])
+            i += 2
+        elif m := TICKS.match(text, i):
+            close = next((c for c in TICKS.finditer(text, m.end()) if len(c[0]) == len(m[0])), None)
+            if close:
+                i = close.end()
+            else:
+                out.append(m[0])
+                i = m.end()
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def no_escaped_newline(name, text):
     """Refuse a literal backslash-n outside code: a shell passes `\\n` inside double quotes unchanged (#1634)."""
-    if text and "\\n" in CODE_SPAN.sub("", text):
+    if text and "\\n" in outside_code(text):
         raise ValueError(f"--{name} holds a literal backslash-n; use real line breaks: "
                          f"--{name} \"$(cat <<'EOF' ... EOF)\" (a `\\n` inside backticks or a fenced block is fine)")
     return text
