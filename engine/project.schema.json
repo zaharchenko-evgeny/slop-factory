@@ -53,7 +53,7 @@
         "repositories": {"type": "array", "items": {"type": "string", "minLength": 1},
                          "description": "Repositories that hold tickets (ADR-0024): each names a `repositories[]` entry."},
         "token_env": {"type": "string"},
-        "label_prefix": {"type": "string", "minLength": 1, "description": "Prefix of a stage label: `<label_prefix><stage>` (default `factory:`)."},
+        "factory_tickets": {"enum": ["environment", "team"], "description": "Where the doctor and reconcile file the factory's own tickets (#1623): `environment` (default) or `team`, the team repository."}, "label_prefix": {"type": "string", "minLength": 1, "description": "Prefix of a stage label: `<label_prefix><stage>` (default `factory:`)."},
         "done_state": {"type": "string"},
         "map_label": {"type": "string"},
         "review_trigger": {"type": "string"},

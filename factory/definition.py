@@ -670,6 +670,8 @@ def errors(defn):
     if "label_prefix" in (f.get("tracker") or {}) and not (
             isinstance(f["tracker"]["label_prefix"], str) and f["tracker"]["label_prefix"]):
         errs.append("bad-label-prefix: factory.yaml: `tracker.label_prefix` is a non-empty string")
+    if (f.get("tracker") or {}).get("factory_tickets", "environment") not in ("environment", "team"):
+        errs.append("bad-factory-tickets: factory.yaml: `tracker.factory_tickets` is `environment` or `team`")
     if "label_prefix" in (w.get("stages") or {}):
         errs.append("removed-key: workflow.yaml: `stages.label_prefix`; use `tracker.label_prefix` in factory.yaml")
     listed = (f.get("tracker") or {}).get("repositories")
