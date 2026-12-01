@@ -1414,10 +1414,11 @@ class PlanTest(unittest.TestCase):
         space = "https://code.jetbrains.team/p/ij/repositories/ultimate-teamcity-config"
         self.assertEqual(deploy.repository({"url": space}), {
             "fullName": "ij/ultimate-teamcity-config", "cloneUrl": space + ".git", "browseUrl": space,
-            "provider": "other"})
+            "provider": "space"})  # Air refuses `other` in additionalRepositories with a 503
         self.assertEqual(deploy.repository({"url": "https://github.com/JetBrains/jbeval"}), {
             "fullName": "JetBrains/jbeval", "cloneUrl": "https://github.com/JetBrains/jbeval.git",
             "browseUrl": "https://github.com/JetBrains/jbeval", "provider": "github"})
+        self.assertEqual(deploy.repository({"url": "https://git.example.com/group/repo"})["provider"], "other")
 
     def test_air_shape_and_no_github_token(self):
         a = self.by["[Slop factory] intake"]
