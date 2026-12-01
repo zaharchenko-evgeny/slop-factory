@@ -112,6 +112,18 @@ class DefinitionTest(unittest.TestCase):
         self.assertEqual(definition.ci_block("none"), {"none": True})
         self.assertEqual((definition.ci_block(None), definition.ci_block({"checks": ["a"]})), ({}, {"checks": ["a"]}))
 
+    def test_a_ci_trigger_in_a_ci_none_environment_is_an_error(self):
+        """#1628: `ci: none` has no CI to wake a node: a `ci` trigger there is reported, and compiling does not crash."""
+        def change(f):
+            for e in f["environments"].values():
+                e["ci"] = "none"
+        self.edit("factory.yaml", change)
+        self.assertFalse([e for e in self.errors() if e.startswith("ci-trigger-without-ci")])
+        self.edit("workflow.yaml", lambda w: next(iter(w["nodes"].values())).__setitem__("triggers", [{"ci": "failed"}]))
+        errs = self.errors()
+        self.assertTrue(any(e.startswith("ci-trigger-without-ci") for e in errs), errs)
+        self.assertEqual(definition.ci_block("none").get("workflow", "quality-gates"), "quality-gates")
+
     def test_fixture_is_valid(self):
         self.assertTrue(definition.present(self.root))
         self.assertEqual(self.errors(), [])
