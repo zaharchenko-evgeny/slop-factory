@@ -8,6 +8,7 @@ Nothing else in the engine reads this layout yet (#669 compiles it into the conf
 import re
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 
@@ -35,9 +36,27 @@ def present(root):
     return (root / FACTORY).is_file() and (root / WORKFLOW).is_file()
 
 
+SPACE_URL = re.compile(r"(?:https?://[^/]+)?/p/([^/]+)/repositories/([^/]+?)(?:\.git)?/?")  # JetBrains Space clone/browse URL
+
+
 def full_name(url):
-    """`owner/repo` of a repository URL or name."""
+    """`owner/repo` of a repository URL or name; `project/repo` for a JetBrains Space URL (`.../p/<project>/repositories/<repo>`)."""
+    m = SPACE_URL.fullmatch(str(url))
+    if m:
+        return f"{m[1]}/{m[2]}"
     return "/".join(str(url).removesuffix(".git").rstrip("/").split("/")[-2:])
+
+
+def clone_url(repo, vcs=None):
+    """The clone/browse URL of repository entry `repo`: a URL as written (no `.git`), a Space `owner/repo` from its
+    `vcs: {adapter: space, url, project}` block, else its GitHub URL (ADR-0027)."""
+    repo = str(repo)
+    if "://" in repo:
+        return repo.rstrip("/").removesuffix(".git")
+    vcs = vcs or {}
+    if vcs.get("adapter") == "space" and vcs.get("url") and vcs.get("project"):
+        return f"{str(vcs['url']).rstrip('/')}/p/{vcs['project']}/repositories/{repo.split('/')[-1]}"
+    return f"https://github.com/{repo}"
 
 
 def code_repos(defn):
@@ -182,12 +201,16 @@ def _layered(defn, kind, env, entry):
 
 
 def repositories(defn, env_name):
-    """The repositories of environment `env_name` in order, each `{repo, write, token, tracker, vcs}`: its full name, whether
+    """The repositories of environment `env_name` in order, each `{repo, write, token, tracker, vcs, url}`: its full name, its clone URL, whether
     runs may push to it, the secret of its `token` (or None), and its layered blocks (`tracker` None: context only, no tickets)."""
     env = ((defn["factory"].get("environments") or {}).get(env_name)) or {}
-    return [{"repo": full_name(r["repo"]), "write": r.get("write") is True, "token": r.get("token"),
-             "tracker": _layered(defn, "tracker", env, r), "vcs": _layered(defn, "vcs", env, r)}
-            for r in env.get("repositories") or [] if isinstance(r, dict) and r.get("repo")]
+    out = []
+    for r in env.get("repositories") or []:
+        if isinstance(r, dict) and r.get("repo"):
+            vcs = _layered(defn, "vcs", env, r)
+            out.append({"repo": full_name(r["repo"]), "write": r.get("write") is True, "token": r.get("token"),
+                        "tracker": _layered(defn, "tracker", env, r), "vcs": vcs, "url": clone_url(r["repo"], vcs)})
+    return out
 
 
 env_repositories = repositories  # the name `to_project` can still reach under its local `repositories` list
@@ -316,6 +339,9 @@ def _repository_errors(defn):
                 errs.append(f"bad-token: environments.{e}: {r.get('repo')}: `token` is the name of a secret")
         for r in repositories(defn, e):
             where = f"environments.{e}: {r['repo']}"
+            if "://" in r["url"] and urlparse(r["url"]).hostname != "github.com" and (r["vcs"] or {}).get("adapter") == "github":
+                errs.append(f"host-without-adapter: {where}: {r['url']} is not on github.com; give the repository a "
+                            f"`vcs` block with the adapter of its host (for example `vcs: {{adapter: space, url, project}}`)")
             for kind in ("tracker", "vcs"):
                 block = r[kind]
                 if block is None:
@@ -1102,8 +1128,8 @@ def to_project(defn):
     for e in envs.values():
         for r in e.get("repositories") or []:
             if r["repo"] not in names:
-                names[r["repo"]] = r["repo"].split("/")[-1]
-                repositories.append({"name": names[r["repo"]], "url": f"https://github.com/{r['repo']}",
+                names[r["repo"]] = full_name(r["repo"]).split("/")[-1]
+                repositories.append({"name": names[r["repo"]], "url": clone_url(r["repo"], _layered(defn, "vcs", e, r) if f.get("vcs") or f.get("code_host") or e.get("vcs") or r.get("vcs") else None),
                                      "default_branch": r.get("default_branch", "main"),
                                      "role": "primary" if r["repo"] == primary else "project"})
     environments = {}

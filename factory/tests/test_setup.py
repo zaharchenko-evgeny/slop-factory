@@ -81,6 +81,44 @@ class SetupTest(unittest.TestCase):
                     self.assertEqual(lines, ["credential o/other: OTHER_TOKEN"])
                     self.assertEqual(ran[1][:3], ["git", "-C", str((checkout.parent / "other").resolve())])
 
+    def test_clone_of_a_read_only_repository_on_another_host(self):  # #1631
+        url = "https://code.jetbrains.team/p/ij/repositories/cfg"
+        vcs = {"adapter": "space", "url": "https://code.jetbrains.team", "project": "ij"}
+        cases = [  # (name, entry keys, environ, checkout exists, clone runs, line starts with)
+            ("token", {"token": "SPACE_TOKEN"}, {"SPACE_TOKEN": "s3cret"}, False, True, "clone ij/cfg:"),
+            ("token not set", {"token": "SPACE_TOKEN"}, {}, False, True, "clone ij/cfg: SPACE_TOKEN is not set"),
+            ("no token", {}, {}, False, True, "clone ij/cfg:"),
+            ("checkout exists", {}, {}, True, False, None),
+            ("writable", {"write": True}, {}, False, False, None),
+        ]
+        for name, keys, environ, exists, runs, line in cases:
+            with self.subTest(name):
+                checkout, ran = self.tmp / name.replace(" ", "-") / "main", []
+                checkout.mkdir(parents=True)
+                if exists:
+                    (checkout.parent / "cfg/.git").mkdir(parents=True)
+                defn = definition.load(self.root)
+                defn["factory"]["environments"]["engine"]["repositories"] = [
+                    {"repo": "o/main", "write": True}, {"repo": url, "tracker": "none", "vcs": vcs, **keys}]
+                lines = team_setup.clone_context(defn, "engine", checkout, run=lambda cmd, **kw: ran.append(cmd) or
+                                                 type("P", (), {"returncode": 0})(), environ=environ)
+                self.assertEqual(bool(ran), runs, ran)
+                self.assertNotIn("s3cret", " ".join(lines + [" ".join(c) for c in ran]))
+                if runs:
+                    self.assertIn(url, ran[0])
+                    self.assertTrue(any(l.startswith(line) for l in lines), lines)
+
+    def test_failed_clone_is_reported_not_fatal(self):  # #1631
+        defn = definition.load(self.root)
+        defn["factory"]["environments"]["engine"]["repositories"] = [
+            {"repo": "o/main", "write": True},
+            {"repo": "https://code.jetbrains.team/p/ij/repositories/cfg", "tracker": "none",
+             "vcs": {"adapter": "space", "url": "https://code.jetbrains.team", "project": "ij"}}]
+        (self.tmp / "m").mkdir()
+        lines = team_setup.clone_context(defn, "engine", self.tmp / "m", run=lambda cmd, **kw: type("P", (), {"returncode": 128})())
+        self.assertEqual(len(lines), 1)
+        self.assertIn("failed (128)", lines[0])
+
     def test_credential_helper_answers_only_for_its_repository(self):
         """B1: run real `git credential fill`; the token goes to https://github.com/o/other only."""
         import subprocess
