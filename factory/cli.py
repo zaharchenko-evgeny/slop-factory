@@ -169,6 +169,10 @@ def id_and(text, form):
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 TICKS = re.compile(r"`+")
 HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+RULE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
+QUOTE = re.compile(r"^ {0,3}>")
 
 
 def outside_code(text):
@@ -184,15 +188,23 @@ def outside_code(text):
         if m := FENCE.match(line):
             if m[1][0] == "~" or "`" not in line[m.end():]:
                 fence = m[1]
+                prose.append("")  # a fence ends the paragraph before it and starts a new one after it
                 continue
         prose.append(line)
-    blocks, block = [], []
-    for line in prose:  # a blank line or an ATX heading ends the paragraph; a code span never crosses it
-        if not line.strip() or HEADING.match(line):
+    # A code span never crosses a block boundary: a blank line, a heading (ATX, or a setext underline that ends
+    # its text), a thematic break, a list item, or a change between quoted and unquoted lines.
+    blocks, block, quoted = [], [], False
+    for line in prose:
+        is_quote = bool(QUOTE.match(line))
+        if not line.strip() or HEADING.match(line) or RULE.match(line) or SETEXT.match(line):
             blocks += ["\n".join(block), line]
             block = []
+        elif LIST_ITEM.match(line) or is_quote != quoted:
+            blocks.append("\n".join(block))
+            block = [line]
         else:
             block.append(line)
+        quoted = is_quote
     blocks.append("\n".join(block))
     return "\n".join(strip_spans(b) for b in blocks)
 
