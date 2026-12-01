@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import config
 import definition
@@ -136,6 +137,7 @@ def install(defn, environment, home, fetcher=fetch, run=subprocess.run, checkout
     if node is not None and node not in (defn["workflow"].get("nodes") or {}):
         raise SystemExit(f"factory setup: unknown node {node}")
     lines += set_credentials(defn, environment, checkout or Path.cwd(), run=run)
+    lines += clone_context(defn, environment, checkout or Path.cwd(), run=run)
     written = write_mcp_json(defn, checkout or Path.cwd(), node)
     if written:
         lines.append(f".mcp.json: {', '.join(written)}")
@@ -175,6 +177,47 @@ def set_credentials(defn, environment, checkout, run=subprocess.run, environ=os.
             run(["git", "-C", str(where), "config", "--local", "credential.useHttpPath", "true"], check=True)
             run(["git", "-C", str(where), "config", "--local", "--add", "credential.helper", helper], check=True)
             lines.append(f"credential {r['repo']}: {r['token']}")
+    return lines
+
+
+def clone_context(defn, environment, checkout, run=subprocess.run, environ=os.environ):
+    """Clone each read-only repository of `environment` that is not on GitHub and has no checkout beside `checkout`
+    (ADR-0027: Air clones GitHub repositories only). With a `token`, git's credential helper answers with that secret
+    only for that repository's own https host and path (a redirect to another host gets nothing); the secret is read from the environment, never written or printed. A clone that
+    cannot run or fails is reported, not fatal. Returns the lines it printed."""
+    root = Path(os.environ.get("FACTORY_WORKSPACES") or Path(checkout).resolve().parent)
+    lines = []
+    for r in definition.repositories(defn, environment):
+        u = urlparse(r["url"])
+        host = u.hostname
+        if r["write"] or not host or host == "github.com":
+            continue
+        where = root / r["repo"].rsplit("/", 1)[-1]
+        if (where / ".git").exists():
+            continue
+        cmd = ["git", "clone", "--quiet", r["url"], str(where)]
+        if r["token"]:
+            if not SECRET_NAME.fullmatch(r["token"]):
+                raise SystemExit(f"factory setup: {r['repo']}: `token` is not a secret name")
+            if not environ.get(r["token"]):
+                lines.append(f"clone {r['repo']}: {r['token']} is not set; cloning without it")
+            else:
+                path = u.path.strip("/").removesuffix(".git")
+                if u.scheme != "https" or not re.fullmatch(r"[A-Za-z0-9.-]+", host) or not re.fullmatch(r"[A-Za-z0-9_./-]+", path):
+                    lines.append(f"clone {r['repo']}: url is not a plain https url; cloning without the token")
+                else:
+                    helper = ('!f() { test "$1" = get || return 0; i=$(cat); '
+                              f'for l in protocol=https host={host}; do printf "%s\\n" "$i" | grep -qxF "$l" || return 0; done; '
+                              f'printf "%s\\n" "$i" | grep -qxF -e "path={path}" -e "path={path}.git" || return 0; '
+                              f'echo username=x-access-token; echo "password=${r["token"]}"; }}; f')
+                    cmd = ["git", "-c", "credential.helper=", "-c", "credential.useHttpPath=true",
+                           "-c", f"credential.helper={helper}"] + cmd[1:]
+        try:
+            p = run(cmd, capture_output=True, text=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+            failed = getattr(p, "returncode", 0)
+        except OSError as e:
+            failed = str(e)
+        lines.append(f"clone {r['repo']}: failed ({failed}); no checkout at {where}" if failed else f"clone {r['repo']}: {where}")
     return lines
 
 

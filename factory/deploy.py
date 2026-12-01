@@ -198,7 +198,7 @@ def trigger(text: str, tier: str | None, pr_author: str | None = None, focus: st
 def repository(r: dict) -> dict:
     """The `repository` input of create_automation from a repository of the compiled config."""
     url = r["url"].rstrip("/")
-    return {"fullName": "/".join(url.split("/")[-2:]), "cloneUrl": url + ".git", "browseUrl": url,
+    return {"fullName": definition.full_name(url), "cloneUrl": url + ".git", "browseUrl": url,
             "provider": "github" if "github.com" in url else "other"}
 
 

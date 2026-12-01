@@ -1532,6 +1532,33 @@ class DefinitionPlanTest(unittest.TestCase):
                           "FACTORY_ENV_REPOSITORY": "zaharchenko-evgeny/slop-factory"})
         self.assertNotIn("FACTORY_NODE", envs["[Slop factory] engine"])
 
+    def test_space_repository_reaches_additional_repositories_without_a_github_fallback(self):  # #1631
+        url = "https://code.jetbrains.team/p/ij/repositories/cfg"
+        with tempfile.TemporaryDirectory() as tmp:
+            team = Path(tmp) / "team"
+            shutil.copytree(Path(__file__).resolve().parent / "fixtures/v2", team)
+            path = team / "factory.yaml"
+            data = yaml.safe_load(path.read_text())
+            data["environments"]["engine"]["repositories"].append(
+                {"repo": url, "tracker": "none", "vcs": {"adapter": "space", "url": "https://code.jetbrains.team", "project": "ij"}})
+            path.write_text(yaml.safe_dump(data, sort_keys=False))
+            before = cfg._team
+            cfg.set_team(team)
+            try:
+                plan = air.plan_air(nodes.load(), cfg.load())
+            finally:
+                cfg.set_team(before)
+        extra = [r["repository"] for a in plan["automations"] for r in a.get("additionalRepositories") or []]
+        self.assertIn({"fullName": "ij/cfg", "cloneUrl": url + ".git", "browseUrl": url, "provider": "other"}, extra)
+        self.assertFalse([r for r in extra if "github.com/" in r["browseUrl"] and "ij/" in r["browseUrl"]], extra)
+
+    def test_repository_input_of_a_space_url(self):  # #1631
+        for url, full, provider in [("https://code.jetbrains.team/p/ij/repositories/cfg", "ij/cfg", "other"),
+                                    ("https://github.com/o/r", "o/r", "github")]:
+            with self.subTest(url):
+                r = deploy.repository({"url": url})
+                self.assertEqual((r["fullName"], r["cloneUrl"], r["browseUrl"], r["provider"]), (full, url + ".git", url, provider))
+
     def test_prompts_are_rendered(self):
         for name, a in self.by.items():
             self.assertNotIn("{{", a["prompt"], name)

@@ -46,7 +46,7 @@ def node_copies(defn: dict, name: str, n: dict, config: dict) -> list[dict]:
     by_name = {definition.full_name(r["url"]): r for r in config["repositories"]}
 
     def repo_of(full: str) -> dict:
-        return by_name.get(full) or {"name": full.split("/")[-1], "url": f"https://github.com/{full}", "default_branch": "main"}
+        return by_name.get(full) or {"name": full.split("/")[-1], "url": definition.clone_url(full), "default_branch": "main"}
     targets = listens or (writes[:1] or definition.tracker_repositories(defn)[:1])
     copies = []
     for full in targets:
@@ -65,7 +65,7 @@ def definition_copies(defn: dict, name: str, n: dict, config: dict) -> list[dict
     by_name = {definition.full_name(r["url"]).lower(): r for r in config["repositories"]}
 
     def repo_of(full: str) -> dict:
-        return by_name.get(full.lower()) or {"name": full.split("/")[-1], "url": f"https://github.com/{full}",
+        return by_name.get(full.lower()) or {"name": full.split("/")[-1], "url": definition.clone_url(full),
                                              "default_branch": "main"}
     found = definition.copies(defn, name)
     out = []

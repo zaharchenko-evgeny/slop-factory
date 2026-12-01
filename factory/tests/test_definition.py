@@ -207,6 +207,37 @@ class DefinitionTest(unittest.TestCase):
         self.assertEqual(places, [f"github-issues:{MAIN}", f"github-issues:{OTHER}"])  # top `tracker.repository` stays out
         self.assertEqual(definition._repository_errors(defn), [])
 
+    SPACE_URL = "https://code.jetbrains.team/p/ij/repositories/ultimate-teamcity-config"
+    SPACE_VCS = {"adapter": "space", "url": "https://code.jetbrains.team", "project": "ij"}
+
+    def test_repository_on_another_host_compiles_its_own_url(self):  # #1631
+        cases = [  # (name, entry keys, expected url)
+            ("url with vcs", {"repo": self.SPACE_URL, "tracker": "none", "vcs": self.SPACE_VCS}, self.SPACE_URL),
+            ("url with .git and slash", {"repo": self.SPACE_URL + ".git/", "tracker": "none", "vcs": self.SPACE_VCS}, self.SPACE_URL),
+            ("name with vcs", {"repo": "ij/ultimate-teamcity-config", "tracker": "none", "vcs": self.SPACE_VCS}, self.SPACE_URL),
+            ("github url", {"repo": "https://github.com/o/r.git", "tracker": "none"}, "https://github.com/o/r"),
+            ("github name", {"repo": "o/r", "tracker": "none"}, "https://github.com/o/r"),
+        ]
+        for name, entry, url in cases:
+            with self.subTest(name):
+                self.edit("factory.yaml", lambda f: self._envs(f, engine=[(MAIN, {"write": True})]))
+                self.edit("factory.yaml", lambda f: f["environments"]["engine"]["repositories"].append(entry))
+                defn = definition.load(self.root)
+                self.assertEqual(definition._repository_errors(defn), [])
+                self.assertEqual(definition.repositories(defn, "engine")[1]["url"], url)
+                compiled = {r["name"]: r["url"] for r in definition.to_project(defn)[0]["repositories"]}
+                self.assertEqual(compiled[definition.full_name(entry["repo"]).split("/")[-1]], url)
+
+    def test_repository_on_another_host_without_an_adapter_is_refused(self):  # #1631
+        cases = [("url, no vcs", {"repo": self.SPACE_URL}, "host-without-adapter"),
+                 ("url, vcs lacks project", {"repo": self.SPACE_URL, "vcs": {"adapter": "space", "url": "https://x"}}, "space-vcs"),
+                 ("name, vcs lacks url", {"repo": "ij/r", "vcs": {"adapter": "space", "project": "ij"}}, "space-vcs")]
+        for name, entry, want in cases:
+            with self.subTest(name):
+                self.edit("factory.yaml", lambda f: self._envs(f, engine=[(MAIN, {"write": True})]))
+                self.edit("factory.yaml", lambda f: f["environments"]["engine"]["repositories"].append({**entry, "tracker": "none"}))
+                self.assertError(want)
+
     def test_context_repository_has_no_tracker(self):
         self.edit("factory.yaml", lambda f: self._envs(f, engine=[(MAIN, {"write": True}), (OTHER, {"tracker": "none"})]))
         self.assertIsNone(definition.repositories(definition.load(self.root), "engine")[1]["tracker"])
