@@ -467,6 +467,26 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(create[create.index("--base") + 1], "master")
         self.assertFalse([a for a in apis if a.endswith("/main")])
 
+    def test_an_expected_ci_permission_denial_is_skipped(self):
+        """#1619: with CI read from an Actions workflow only, the app's missing checks/statuses permission files no
+        ticket; with `ci.checks` named, or no `ci`, the gate needs the permission and the probe stays denied."""
+        deny = ("check-runs", "/status")
+        for label, ci, want in [("workflow only", {"workflow": "CI"}, "skipped"),
+                                ("workflow and checks", {"workflow": "CI", "checks": ["t"]}, "denied"),
+                                ("checks only", {"checks": ["t"]}, "denied"), ("no ci", None, "denied")]:
+            with self.subTest(label):
+                settings = {"environments": {"e": {**({"ci": ci} if ci else {})}}}
+                got = github_probes.expected_ci_denials(github_probes.repo_probes(REPO, FakeGh(deny=deny), "risk:low"),
+                                                        settings, "e")
+                by = {r["probe"]: r for r in got}
+                self.assertEqual((by["read:check-runs"]["result"], by["read:commit-statuses"]["result"]), (want, want))
+                if want == "skipped":
+                    self.assertIn("`CI`", by["read:commit-statuses"]["detail"])
+                    self.assertFalse(doctor.failing(by["read:check-runs"]))
+        other = github_probes.expected_ci_denials([{"probe": "read:check-runs", "result": "denied", "detail": "HTTP 500"}],
+                                                  {"environments": {"e": {"ci": {"workflow": "CI"}}}}, "e")
+        self.assertEqual(other[0]["result"], "denied")  # only the permission's 403 is expected
+
     def test_probe_objects_are_deleted(self):
         for deny in ((), ("blocked_by", "update-branch")):
             gh = FakeGh(deny=deny)

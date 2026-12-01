@@ -75,6 +75,20 @@ class DefinitionTest(unittest.TestCase):
                 self.assertEqual(got, want)
                 self.assertEqual(list((conf["environments"].get("other") or {}).get("ci", {}).get("checks") or []), [])
 
+    def test_environment_ci_workflow_reaches_the_compiled_config(self):
+        """#1619: `environments.<env>.ci.workflow` survives `config`, so the gate's `ci_workflow_of` sees it."""
+        for label, ci, want in [("workflow", {"workflow": "CI"}, {"workflow": "CI"}),
+                                ("both", {"workflow": "CI", "checks": ["a"]}, {"workflow": "CI", "checks": ["a"]}),
+                                ("checks only", {"checks": ["a"]}, {"checks": ["a"]}), ("empty", {}, None)]:
+            with self.subTest(label):
+                def change(f, ci=ci):
+                    for e in f["environments"].values():
+                        e.pop("ci", None)
+                    f["environments"]["engine"]["ci"] = ci
+                self.edit("factory.yaml", change)
+                conf = definition.config(definition.load(self.root))
+                self.assertEqual(conf["environments"]["engine"].get("ci"), want)
+
     def test_fixture_is_valid(self):
         self.assertTrue(definition.present(self.root))
         self.assertEqual(self.errors(), [])

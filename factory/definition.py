@@ -1115,8 +1115,9 @@ def to_project(defn):
                             # ADR-0027: a repository's own tracker is a ticket place (`ticket_places`), not a #1069 project
                             **({"tracker": dict(e["tracker"])} if isinstance(e.get("tracker"), dict) and not new_model else {}),
                             **({"vcs": e["vcs"]} if e.get("vcs") else {}),  # its own vcs (#1070)
-                            # the checks that count as CI (#1211); the gate reads them as `ci_checks_of`
-                            **({"ci": {"checks": list(e["ci"]["checks"])}} if (e.get("ci") or {}).get("checks") else {})}
+                            # the checks that count as CI (#1211) and the Actions workflow that is the CI (#1424,
+                            # #1619); the gate reads them as `ci_checks_of` and `ci_workflow_of`
+                            **({"ci": ci} if (ci := _compiled_ci(e.get("ci"))) else {})}
 
     # Stages: every name the nodes use, plus the engine's PR facts.
     used = _used_stages(w)
@@ -1417,6 +1418,14 @@ def nodes(defn):
             "webhooks": {k: {"description": (v or {}).get("description", k)} for k, v in (f.get("webhooks") or {}).items()},
             "nodes": out}
 
+
+
+def _compiled_ci(ci):
+    """The `ci` of a compiled environment: its non-empty `checks` and its `workflow`, else None."""
+    ci = ci or {}
+    out = {**({"checks": list(ci["checks"])} if ci.get("checks") else {}),
+           **({"workflow": ci["workflow"]} if ci.get("workflow") else {})}
+    return out or None
 
 def config(defn):
     """The engine config of the definition, to merge over engine/defaults.yaml: its project descriptor, with the
