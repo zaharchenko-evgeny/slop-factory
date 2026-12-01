@@ -61,6 +61,14 @@ class RecordsTest(unittest.TestCase):
         self.assertEqual((t.id, [r for r, _ in prs], login), (5, ["app"], "factory"))
         self.assertEqual(wants, [("app", frozenset({"review_comments"}))])
 
+    def test_a_ticket_of_no_environment_is_out_of_scope(self):
+        class Scoped:
+            def env_of(self, n):
+                return None
+
+        with self.assertRaises(ledger.OutOfScope):
+            ledger.records(Scoped(), Scoped(), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

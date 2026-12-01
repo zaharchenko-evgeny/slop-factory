@@ -13,6 +13,7 @@ import json
 
 from gate_port import ticket_repositories
 from ports.system import Subject
+from scopes import OutOfScope
 
 KINDS = ("comment", "review", "inline")
 AUTHOR_KINDS = ("factory", "bot", "human")
@@ -48,7 +49,10 @@ def entries(ticket, prs, factory_login=None, host="tracker"):
 def records(tracker, vcs, n):
     """(TicketRecord, [(repo, PrRecord|None)], factory login) of ticket `n`, read the way the gate reads its facts."""
     if hasattr(tracker, "env_of"):  # scopes.ScopedTracker: the systems of the ticket's environment
-        tracker, vcs = tracker.systems(tracker.env_of(n))
+        env = tracker.env_of(n)
+        if env is None:
+            raise OutOfScope(n)
+        tracker, vcs = tracker.systems(env)
     prs_on = vcs if any(x.target == "pr" for x in getattr(vcs, "effects", ()) or ()) else tracker
     scope = getattr(tracker, "scope", None)
     ticket = tracker.read(Subject("ticket", n, scope=scope))
@@ -73,14 +77,15 @@ def select(items, since=None, kinds=KINDS, author_kinds=AUTHOR_KINDS, max_body=N
 def main(argv, systems):
     """`systems()` gives the (tracker, vcs) of the team config (gate.systems)."""
     p = argparse.ArgumentParser(prog="factory ledger")
-    p.add_argument("ticket")
+    from cli import ticket_ref
+    p.add_argument("ticket", type=ticket_ref)
     p.add_argument("--since")
     p.add_argument("--kind", default=",".join(KINDS))
     p.add_argument("--author-kind", default=",".join(AUTHOR_KINDS))
     p.add_argument("--max-body", type=int, default=2000)  # 0: whole bodies
     p.add_argument("--jsonl", action="store_true")
     a = p.parse_args(argv)
-    n = int(a.ticket) if a.ticket.isdigit() else a.ticket
+    n = a.ticket
     tracker, vcs = systems()
     ticket, prs, login = records(tracker, vcs, n)
     items = select(entries(ticket, prs, login), a.since, a.kind.split(","), a.author_kind.split(","), a.max_body or None)

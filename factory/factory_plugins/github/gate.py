@@ -1217,7 +1217,7 @@ class GitHubGateTracker(DescriptorPort):
             return [comment(c) for c in self._list(f"issues/{pr['number']}/comments", repo=self.pr_repo)]
 
         def read_review_comments():
-            return [comment(c, path=c.get("path"), line=c.get("line"), commit_id=c.get("commit_id"))
+            return [comment(c, path=c.get("path"), line=c.get("line") or c.get("original_line"), commit_id=c.get("commit_id"))
                     for c in self._list(f"pulls/{pr['number']}/comments", repo=self.pr_repo)]
 
         comments = read_field("comments", read_comments, [])
