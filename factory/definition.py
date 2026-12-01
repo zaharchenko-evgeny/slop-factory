@@ -730,6 +730,9 @@ def errors(defn):
         human = (agents[n["agent"]] or {}).get("harness") == "human"
         node_envs = node_environments(defn, name) if new_model else [n.get("environment") or default_env]
         env = node_envs[0] if node_envs else None
+        if any(isinstance(t, dict) and trigger_parts(t)[0] == "ci" for t in n.get("triggers") or []):
+            errs += [f"ci-trigger-without-ci: {where}: a `ci` trigger in environment {e}, which has `ci: none` (#1628)"
+                     for e in node_envs if ci_block((envs.get(e) or {}).get("ci")).get("none")]
         # ADR-0027: a copy's main repository is where its events happen by construction (`copies`); no deaf trigger
         if not human and env in envs and not new_model:
             env_repos = (envs.get(env) or {}).get("repositories") or []
@@ -1223,7 +1226,7 @@ def _wake(t, name, prefix, schedules, env):
     if k == "webhook":
         return f"webhook {v}"
     if k == "ci":
-        workflow = (env.get('ci') or {}).get('workflow', 'quality-gates')
+        workflow = ci_block(env.get('ci')).get('workflow', 'quality-gates')  # `ci: none` is no mapping (#1628)
         return {"failed": f"run {workflow}", "green": f"run-green {workflow}", "checks_green": "ci checks_green"}[v]
     if k == "push":
         return f"push {v}{_filter_tokens(filters)}"
@@ -1326,7 +1329,7 @@ def _trigger(t, name, prefix, on_pr, schedules, env):
     if k == "webhook":
         return f"webhook {v}"
     if k == "ci":
-        workflow = (env.get('ci') or {}).get('workflow', 'quality-gates')
+        workflow = ci_block(env.get('ci')).get('workflow', 'quality-gates')  # `ci: none` is no mapping (#1628)
         return {"failed": f"workflow_run {workflow}", "green": f"workflow_run.completed {workflow}",
                 "checks_green": "check_suite.completed"}[v]
     if k == "push":
