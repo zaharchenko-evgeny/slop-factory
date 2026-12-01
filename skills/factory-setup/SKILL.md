@@ -130,7 +130,7 @@ Placeholders (`tests/this-repo.answers.json` holds this repository's answers;
 | `GITHUB_USER` | GitHub login told about tickets that wait for a person (`owner`) | `factory.yaml` |
 | `MODEL_CHEAP`, `MODEL_MID`, `MODEL_STRONG`, `MODEL_REVIEW`, `MODEL_REVIEW_STRONG` | Air model (`harness/model`) per alias | `factory.yaml` |
 | `BRANCH_PATTERN`, `COMMIT_PREFIX` | Branch name and commit subject prefix, with `{ticket}` and `{slug}` | `factory.yaml` |
-| `CI_WORKFLOW` | The project CI workflow whose failure wakes the gate | `factory.yaml` |
+| `CI_WORKFLOW` | The project CI workflow whose failure wakes the gate; with no CI, replace the whole `ci:` line with `ci: none` (#1626) | `factory.yaml` |
 | `MODEL_POLICY` | One line on which models may be used | `AGENTS.workflow.md` |
 
 ## 3. Plan and apply

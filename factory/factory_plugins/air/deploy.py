@@ -73,7 +73,7 @@ def definition_copies(defn: dict, name: str, n: dict, config: dict) -> list[dict
         shared = sum(1 for x in found if x["main"] == c["main"]) > 1
         suffix = (f" {c['main'].split('/')[-1]}" if len(found) > 1 else "") + (f" {c['env']}" if shared else "")
         contract = definition.contract(defn, "tracker", c["tracker"]) if c["tracker"] else None
-        ci = ((defn["factory"].get("environments") or {}).get(c["env"]) or {}).get("ci") or {}
+        ci = definition.ci_block(((defn["factory"].get("environments") or {}).get(c["env"]) or {}).get("ci"))
         out.append({"env": c["env"], "repo": repo_of(c["main"]), "suffix": suffix, "ci": ci.get("workflow"),
                     "additional": [{"repository": core.repository(repo_of(o)), "branch": repo_of(o)["default_branch"]}
                                    for o in c["additional"]],

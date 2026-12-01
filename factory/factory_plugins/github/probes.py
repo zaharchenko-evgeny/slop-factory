@@ -53,13 +53,14 @@ def expected_ci_denials(results, settings, env):
     only from an Actions workflow (`ci.workflow`, no `ci.checks`): the gate then needs neither permission (#1424,
     #1619). With `ci.checks` named, or no `ci`, the gate needs them and the result stays `denied`."""
     ci = (((settings.get("environments") or {}).get(env) or {}).get("ci")) or {}
-    if not ci.get("workflow") or ci.get("checks"):
+    if not ci.get("none") and (not ci.get("workflow") or ci.get("checks")):
         return results
     for r in results:
         if r["probe"] in PERMISSION and r["result"] == "denied" and (_forbidden(r) or SAME_PERMISSION in r["detail"]):
             r["result"] = "skipped"
-            r["detail"] = (f"the GitHub app lacks `{PERMISSION[r['probe']]}: read`; not needed: CI is read from Actions "
-                           f"workflow `{ci['workflow']}` (ci.workflow)")[:200]
+            why = "the environment has no CI (ci: none)" if ci.get("none") else \
+                f"CI is read from Actions workflow `{ci['workflow']}` (ci.workflow)"
+            r["detail"] = f"the GitHub app lacks `{PERMISSION[r['probe']]}: read`; not needed: {why}"[:200]
     return results
 
 

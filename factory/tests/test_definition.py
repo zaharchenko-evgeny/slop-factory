@@ -99,6 +99,19 @@ class DefinitionTest(unittest.TestCase):
                 if ok:
                     self.assertEqual(definition.config(definition.load(self.root))["tracker"]["factory_tickets"], value)
 
+    def test_ci_none_compiles_and_other_values_are_rejected(self):
+        """#1626: `ci: none` (no CI) compiles to `{none: true}`; a `ci` that is neither a mapping nor `none` is bad-ci."""
+        for value, bad in [("none", False), ({"workflow": "CI"}, False), ("CI", True), (["a"], True)]:
+            with self.subTest(value):
+                self.edit("factory.yaml", lambda f, v=value: f["environments"]["engine"].__setitem__("ci", v))
+                errs = [e for e in self.errors() if e.startswith("bad-ci")]
+                self.assertEqual(bool(errs), bad, errs)
+                if value == "none":
+                    self.assertEqual(definition.config(definition.load(self.root))["environments"]["engine"]["ci"],
+                                     {"none": True})
+        self.assertEqual(definition.ci_block("none"), {"none": True})
+        self.assertEqual((definition.ci_block(None), definition.ci_block({"checks": ["a"]})), ({}, {"checks": ["a"]}))
+
     def test_fixture_is_valid(self):
         self.assertTrue(definition.present(self.root))
         self.assertEqual(self.errors(), [])
