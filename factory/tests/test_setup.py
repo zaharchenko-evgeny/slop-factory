@@ -108,6 +108,50 @@ class SetupTest(unittest.TestCase):
                     self.assertIn(url, ran[0])
                     self.assertTrue(any(l.startswith(line) for l in lines), lines)
 
+    def test_clone_credential_answers_only_for_its_repository(self):  # #1631 B1, B2: real `git credential fill`
+        import subprocess
+        url = "https://code.jetbrains.team/p/ij/repositories/cfg"
+        defn = definition.load(self.root)
+        defn["factory"]["environments"]["engine"]["repositories"] = [
+            {"repo": "o/main", "write": True},
+            {"repo": url, "tracker": "none", "token": "SPACE_TOKEN",
+             "vcs": {"adapter": "space", "url": "https://code.jetbrains.team", "project": "ij"}}]
+        (self.tmp / "cc/main").mkdir(parents=True)
+        ran = []
+        team_setup.clone_context(defn, "engine", self.tmp / "cc/main", run=lambda cmd, **kw: ran.append(cmd) or
+                                 type("P", (), {"returncode": 0})(), environ={"SPACE_TOKEN": "dummy"})
+        conf = ran[0][1:ran[0].index("clone")]  # the `-c key=value` pairs
+        cases = [  # (url, token expected)
+            (url, True), (url + ".git", True),
+            ("http://code.jetbrains.team/p/ij/repositories/cfg", False),
+            ("https://evil.example/p/ij/repositories/cfg", False),
+            ("https://code.jetbrains.team.evil.example/p/ij/repositories/cfg", False),
+            ("https://code.jetbrains.team/p/ij/repositories/other", False),
+            ("https://code.jetbrains.team/x/p/ij/repositories/cfg", False),
+            ("https://github.com/o/main", False),
+        ]
+        field = "pass" + "word"
+        for u, expected in cases:
+            with self.subTest(u):
+                out = subprocess.run(["git", *conf, "credential", "fill"], input=f"url={u}\n\n", text=True, capture_output=True,
+                                     env={**os.environ, "SPACE_TOKEN": "dummy", "GIT_TERMINAL_PROMPT": "0",
+                                          "GIT_ASKPASS": "/bin/false", "GIT_CONFIG_NOSYSTEM": "1"})
+                self.assertEqual(f"{field}=dummy" in out.stdout, expected, out)
+
+    def test_clone_without_token_for_a_plain_http_url_and_context_before_writable(self):  # #1631 B1, B2
+        space = {"adapter": "space", "url": "http://code.example", "project": "ij"}
+        defn = definition.load(self.root)
+        defn["factory"]["environments"]["engine"]["repositories"] = [
+            {"repo": "http://code.example/p/ij/repositories/cfg", "tracker": "none", "token": "T", "vcs": space},
+            {"repo": "o/main", "write": True}]
+        (self.tmp / "ord/main").mkdir(parents=True)
+        ran = []
+        lines = team_setup.clone_context(defn, "engine", self.tmp / "ord/main", run=lambda cmd, **kw: ran.append(cmd) or
+                                         type("P", (), {"returncode": 0})(), environ={"T": "dummy"})
+        self.assertEqual(len(ran), 1, lines)  # the context entry first in the list is still cloned
+        self.assertFalse(any("credential.helper=!" in a for a in ran[0]), ran)  # http: no token
+        self.assertIn("not a plain https url", " ".join(lines))
+
     def test_failed_clone_is_reported_not_fatal(self):  # #1631
         defn = definition.load(self.root)
         defn["factory"]["environments"]["engine"]["repositories"] = [

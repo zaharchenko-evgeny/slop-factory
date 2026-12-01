@@ -183,12 +183,13 @@ def set_credentials(defn, environment, checkout, run=subprocess.run, environ=os.
 def clone_context(defn, environment, checkout, run=subprocess.run, environ=os.environ):
     """Clone each read-only repository of `environment` that is not on GitHub and has no checkout beside `checkout`
     (ADR-0027: Air clones GitHub repositories only). With a `token`, git's credential helper answers with that secret
-    for the repository's own host; the secret is read from the environment, never written or printed. A clone that
+    only for that repository's own https host and path (a redirect to another host gets nothing); the secret is read from the environment, never written or printed. A clone that
     cannot run or fails is reported, not fatal. Returns the lines it printed."""
     root = Path(os.environ.get("FACTORY_WORKSPACES") or Path(checkout).resolve().parent)
     lines = []
-    for r in definition.repositories(defn, environment)[1:]:
-        host = urlparse(r["url"]).hostname
+    for r in definition.repositories(defn, environment):
+        u = urlparse(r["url"])
+        host = u.hostname
         if r["write"] or not host or host == "github.com":
             continue
         where = root / r["repo"].rsplit("/", 1)[-1]
@@ -201,8 +202,16 @@ def clone_context(defn, environment, checkout, run=subprocess.run, environ=os.en
             if not environ.get(r["token"]):
                 lines.append(f"clone {r['repo']}: {r['token']} is not set; cloning without it")
             else:
-                helper = f'!f() {{ test "$1" = get || return 0; echo username=x-access-token; echo "password=${r["token"]}"; }}; f'
-                cmd = ["git", "-c", "credential.helper=", "-c", f"credential.helper={helper}"] + cmd[1:]
+                path = u.path.strip("/").removesuffix(".git")
+                if u.scheme != "https" or not re.fullmatch(r"[A-Za-z0-9.-]+", host) or not re.fullmatch(r"[A-Za-z0-9_./-]+", path):
+                    lines.append(f"clone {r['repo']}: url is not a plain https url; cloning without the token")
+                else:
+                    helper = ('!f() { test "$1" = get || return 0; i=$(cat); '
+                              f'for l in protocol=https host={host}; do printf "%s\\n" "$i" | grep -qxF "$l" || return 0; done; '
+                              f'printf "%s\\n" "$i" | grep -qxF -e "path={path}" -e "path={path}.git" || return 0; '
+                              f'echo username=x-access-token; echo "password=${r["token"]}"; }}; f')
+                    cmd = ["git", "-c", "credential.helper=", "-c", "credential.useHttpPath=true",
+                           "-c", f"credential.helper={helper}"] + cmd[1:]
         try:
             p = run(cmd, capture_output=True, text=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
             failed = getattr(p, "returncode", 0)
