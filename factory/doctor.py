@@ -403,7 +403,10 @@ def ticket_repository(settings, env=None, defn=None, own=None):
     there: the run's token reaches it, the code host can be in another organization (offline-eval-factory#90).
     Without one, it files in `own`, the environment's own repository, when that is a `write: true` repository of
     `env`: Air's token reaches it, the code host's may not (#1612). With no `env`, both come from this run
-    (FACTORY_ENV, FACTORY_ENV_REPOSITORY); with one, `own` is used as given."""
+    (FACTORY_ENV, FACTORY_ENV_REPOSITORY); with one, `own` is used as given. `tracker.factory_tickets: team` files every
+    environment's tickets in the team repository instead (#1623); the doctor's repository probes then run there too."""
+    if settings["tracker"].get("factory_tickets") == "team" and settings.get("team_repository"):
+        return "/".join(settings["team_repository"].rstrip("/").removesuffix(".git").split("/")[-2:])  # #1623
     if env is None:
         env, own = os.environ.get("FACTORY_ENV"), os.environ.get("FACTORY_ENV_REPOSITORY")
     if env and settings["tracker"].get("adapter") not in (None, "github-issues"):

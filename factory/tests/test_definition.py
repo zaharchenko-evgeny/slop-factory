@@ -89,6 +89,16 @@ class DefinitionTest(unittest.TestCase):
                 conf = definition.config(definition.load(self.root))
                 self.assertEqual(conf["environments"]["engine"].get("ci"), want)
 
+    def test_factory_tickets_is_environment_or_team(self):
+        """#1623: `tracker.factory_tickets` takes `environment` or `team`, and reaches the compiled tracker."""
+        for value, ok in [("team", True), ("environment", True), ("project", False), (True, False)]:
+            with self.subTest(value):
+                self.edit("factory.yaml", lambda f, v=value: f["tracker"].__setitem__("factory_tickets", v))
+                bad = [e for e in self.errors() if e.startswith("bad-factory-tickets")]
+                self.assertEqual(bad == [], ok, bad)
+                if ok:
+                    self.assertEqual(definition.config(definition.load(self.root))["tracker"]["factory_tickets"], value)
+
     def test_fixture_is_valid(self):
         self.assertTrue(definition.present(self.root))
         self.assertEqual(self.errors(), [])

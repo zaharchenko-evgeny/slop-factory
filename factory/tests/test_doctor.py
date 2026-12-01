@@ -181,6 +181,41 @@ class EnvRepositoryTest(unittest.TestCase):
         self.assertEqual(seen, [("probes", "JetBrains/harbor-infra"), ("health", "JetBrains/harbor-infra")])
 
 
+class FactoryTicketsTeamTest(EnvRepositoryTest):
+    """#1623: `tracker.factory_tickets: team` files every environment's tickets, and runs the repository probes, in
+    the team repository, never in a project repository."""
+    TEAM = {**EnvRepositoryTest.SETTINGS, "tracker": {"adapter": "youtrack", "factory_tickets": "team"},
+            "team_repository": "https://github.com/JetBrains/offline-eval-factory.git"}
+
+    def test_team_wins_over_the_env_repository_and_the_code_host(self):
+        for environ in ({"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"},
+                        {"FACTORY_ENV": "read-only"}, {}):
+            with self.subTest(environ):
+                self.assertEqual(self.repository(environ, self.TEAM), "JetBrains/offline-eval-factory")
+        self.assertEqual(doctor.ticket_repository(self.TEAM, "harbor-infra", self.DEFN, "JetBrains/harbor-infra"),
+                         "JetBrains/offline-eval-factory")
+
+    def test_environment_or_no_team_repository_keeps_the_old_place(self):
+        env = {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"}
+        explicit = {**self.TEAM, "tracker": {"adapter": "youtrack", "factory_tickets": "environment"}}
+        no_team = {k: v for k, v in self.TEAM.items() if k != "team_repository"}
+        self.assertEqual(self.repository(env, explicit), "JetBrains/harbor-infra")
+        self.assertEqual(self.repository(env, no_team), "JetBrains/harbor-infra")
+
+    def test_main_probes_and_files_in_the_team_repository(self):
+        seen = []
+        env = {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(doctor.nodes_mod, "load", lambda: {"environments": {"harbor-infra": {}}, "nodes": {}}), \
+                mock.patch.object(doctor.config, "load", lambda: self.TEAM), \
+                mock.patch.object(definition, "present", lambda root: True), \
+                mock.patch.object(definition, "load", lambda root: self.DEFN), \
+                mock.patch.object(doctor, "run_probes", lambda repo, *a, **k: seen.append(("probes", repo)) or []), \
+                mock.patch.object(doctor, "health_issue", lambda repo, *a, **k: seen.append(("health", repo))):
+            doctor.main([], run=lambda a: "")
+        self.assertEqual(seen, [("probes", "JetBrains/offline-eval-factory"), ("health", "JetBrains/offline-eval-factory")])
+
+
 class ProjectWriteProbeTest(unittest.TestCase):
     SETTINGS = {"repositories": [
         {"name": "main", "url": "https://github.com/o/r", "role": "primary"},
