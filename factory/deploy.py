@@ -200,7 +200,7 @@ def repository(r: dict) -> dict:
     """The `repository` input of create_automation from a repository of the compiled config."""
     url = r["url"].rstrip("/")
     return {"fullName": definition.full_name(url), "cloneUrl": url + ".git", "browseUrl": url,
-            "provider": "github" if repo_ref.host(url) == "github.com" else "other"}
+            "provider": repo_ref.provider(url)}
 
 
 INSTALLED_FACTORY = (" Run the installed `factory` command (`command -v factory`); never `uv run`, `python` or a path "

@@ -24,6 +24,13 @@ def key(repo):
 def host(repo):
     """The host of a repository spelling."""
     return _parts(repo)[0]
+def provider(repo):
+    """Air's `provider` of a repository record: `github`, `space` (JetBrains Space), else `other`. Air refuses an
+    `other` repository in `additionalRepositories` with a 503, and accepts the same record as `space` (#1631)."""
+    host, parts = _parts(repo)
+    if host == "github.com":
+        return "github"
+    return "space" if SPACE_PATH.match("/" + "/".join(parts)) or host.endswith(".jetbrains.space") else "other"
 def is_url(repo):
     """Whether `repo` is an https URL rather than an `owner/repo` name."""
     return bool(URL.match(str(repo or "").strip()))
