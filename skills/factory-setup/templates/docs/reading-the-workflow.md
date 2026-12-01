@@ -93,5 +93,8 @@ and `ready` (start or resume delivery).
   tickets whose PR merged. On GitHub Issues it also updates a `[factory] reconcile heartbeat` comment on the map
   issue with the time of its last pass.
 - `doctor-*` (daily) probes every write, read, tool, skill and secret in its environment. A failed probe opens or
-  updates a ticket `Doctor: <probe> fails`; `factory:stuck` lists tickets stuck longer than 6 hours.
+  updates a ticket `Doctor: <probe> fails`. A probe that passes again closes that ticket once every environment that
+  reported it passes; until then it comments that it passes in its environment. A probe with nothing to check there
+  (for example no successful workflow run to read a log from) is `skipped`, which is not a failure.
+  `factory:stuck` lists tickets stuck longer than 6 hours.
 - `retro` (daily) proposes lessons in one knowledge-base PR.

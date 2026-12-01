@@ -17,6 +17,8 @@ Usage: factory [--team DIR] <subcommand> [args]; `uv run factory/gate.py ...` wo
                     skills/factory-step/SKILL.md describes them per role)
        factory check-workflow [TEAM]               (check the team's workflow.yaml with the statechart rules; exit 1 lists the broken rules)
        factory migrate project TEAM [--out DIR]    (copy a v2 team checkout's descriptor and workflow, with its commit in SOURCE)
+       factory ledger TICKET [--since ISO] [--kind comment,review,inline] [--author-kind factory,bot,human]
+                   [--max-body N] [--jsonl]   (every comment and review on the ticket and its PRs, every author, oldest first)
        factory env roles ENV                       (the roles of the enabled agent nodes that run in ENV, one per line)
        factory sweep --main ...                    (the gate's sweep from main's graph)
        factory ci-sync [--dry-run]                 (the CI labels of the project repositories' factory PRs; reconcile runs it)
@@ -552,6 +554,9 @@ def _main(argv):
     if cmd == "env" and len(rest) == 2 and rest[0] == "roles":
         print("\n".join(env_roles(rest[1])))
         return 0
+    if cmd == "ledger":
+        from ledger import main as ledger_main
+        return ledger_main(rest, lambda: gate.systems(config.load()))
     if cmd == "doctor":
         from doctor import main as doctor_main
         return doctor_main(rest)
