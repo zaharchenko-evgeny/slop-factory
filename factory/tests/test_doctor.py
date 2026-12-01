@@ -277,18 +277,18 @@ class DoctorTest(unittest.TestCase):
         probe = lambda detail: [{"probe": "read:commit-statuses", "result": "fail", "detail": detail}]  # noqa: E731
         count = lambda gh, verb: len([c for c in gh.calls if c[:2] == ["issue", verb]])  # noqa: E731
         gh = FakeGh()
-        doctor.file_tickets(REPO, probe("403"), gh, "r0", now=at(8))
-        doctor.file_tickets(REPO, probe("403"), gh, "r1", now=at(9))   # same probe, same detail
-        doctor.file_tickets(REPO, probe("403"), gh, "r2", now=at(10))
+        doctor.file_tickets(REPO, probe("403"), gh, "doctor:engine", now=at(8))
+        doctor.file_tickets(REPO, probe("403"), gh, "doctor:engine", now=at(9))   # same probe, same detail
+        doctor.file_tickets(REPO, probe("403"), gh, "doctor:engine", now=at(10))
         self.assertEqual((count(gh, "create"), count(gh, "comment")), (1, 0))
-        doctor.file_tickets(REPO, probe("500"), gh, "r3", now=at(11))  # new detail, but the last report is under a day old
+        doctor.file_tickets(REPO, probe("500"), gh, "doctor:engine", now=at(11))  # new detail, but the last report is under a day old
         self.assertEqual(count(gh, "comment"), 0)
         gh.at = "2026-11-15T09:00:00Z"
-        doctor.file_tickets(REPO, probe("500"), gh, "r4", now=at(9, 1))  # new detail, a day later
+        doctor.file_tickets(REPO, probe("500"), gh, "doctor:engine", now=at(9, 1))  # new detail, a day later
         self.assertEqual((count(gh, "create"), count(gh, "comment")), (1, 1))
-        doctor.file_tickets(REPO, probe("500"), gh, "r5", now=at(9, 3))  # same detail as the last comment
+        doctor.file_tickets(REPO, probe("500"), gh, "doctor:engine", now=at(9, 3))  # same detail as the last comment
         self.assertEqual(count(gh, "comment"), 1)
-        doctor.file_tickets(REPO, probe("403"), gh, "r6", now=at(9, 3))  # detail changed back, last comment over a day old
+        doctor.file_tickets(REPO, probe("403"), gh, "doctor:engine", now=at(9, 3))  # detail changed back, last comment over a day old
         self.assertEqual(count(gh, "comment"), 2)
 
     def test_matching_issue_after_the_first_page_and_pull_requests(self):
@@ -484,6 +484,49 @@ class ClosePassingTest(unittest.TestCase):
         gh = self.gh("doctor:team", ["intake 123"])  # the router comment does not hide another env's report either
         doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
         self.assertEqual(self.closes(gh), [])
+
+    def comments(self, gh):
+        return [c[c.index("--body") + 1] for c in gh.calls if c[:2] == ["issue", "comment"]]
+
+    def test_a_suppressed_report_of_another_env_keeps_the_ticket_open_until_it_passes(self):
+        """#1611 review: team files a 403; engine fails with the same detail weeks later. Engine's report is not
+        silenced by team's, so team's pass does not close a ticket engine still fails."""
+        gh = FakeGh()
+        fail = [{"probe": "read:issues", "result": "denied", "detail": "403"}]
+        ok = [{"probe": "read:issues", "result": "ok", "detail": ""}]
+        doctor.file_tickets(REPO, fail, gh, "doctor:team", now=datetime(2026, 11, 14, 9, tzinfo=timezone.utc))
+        gh.at = "2026-12-01T09:00:00Z"
+        doctor.file_tickets(REPO, fail, gh, "doctor:engine", now=datetime(2026, 12, 1, 9, tzinfo=timezone.utc))
+        self.assertEqual(len(self.comments(gh)), 1)  # engine's own report, not suppressed by team's
+        doctor.close_passing(REPO, ok, gh, "doctor:team")
+        self.assertEqual(self.closes(gh), [])
+        self.assertEqual(self.comments(gh)[-1], "[factory]\n`read:issues` passes in `team`; still open for "
+                                                 "doctor:engine.\n\nFactory-Run: doctor:team")
+        doctor.close_passing(REPO, ok, gh, "doctor:team")  # a pass comment is not reposted
+        self.assertEqual((len(self.comments(gh)), self.closes(gh)), (2, []))
+        doctor.close_passing(REPO, ok, gh, "doctor:knowledge")  # never reported it: does nothing
+        self.assertEqual((len(self.comments(gh)), self.closes(gh)), (2, []))
+        doctor.close_passing(REPO, ok, gh, "doctor:engine")
+        self.assertEqual([c[2] for c in self.closes(gh)], ["10"])
+
+    def test_two_envs_with_the_same_detail_each_post_once(self):
+        gh = FakeGh(open_tickets=[(7, "Doctor: x fails")])
+        fail = [{"probe": "x", "result": "fail", "detail": "d"}]
+        for day in (14, 16, 18):
+            gh.at = f"2026-11-{day}T09:00:00Z"
+            for env in ("doctor:team", "doctor:engine"):
+                doctor.file_tickets(REPO, fail, gh, env, now=datetime(2026, 11, day, 9, tzinfo=timezone.utc))
+        self.assertEqual([doctor._run_of(b) for b in self.comments(gh)], ["doctor:team", "doctor:engine"])
+
+    def test_bot_login_unset_is_reported_once(self):
+        gh = self.gh("doctor:engine")
+        out = io.StringIO()
+        with mock.patch.object(doctor, "_bot", return_value=None), contextlib.redirect_stdout(out):
+            doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()],
+                         [{"probe": "report", "result": "denied",
+                           "detail": "targets.air.bot_login unset: passing Doctor tickets are not closed"}])
+        self.assertEqual(gh.calls, [])
 
     def test_a_person_s_comment_does_not_count_and_skipped_does_not_close(self):
         gh = self.gh("doctor:engine", ["doctor:team"], comment_author="alice")

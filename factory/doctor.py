@@ -164,9 +164,13 @@ def _open_issues(repo, run):
     return [i for page in pages for i in page if "pull_request" not in i]
 
 
+def _bot():
+    return ((config.load().get("targets") or {}).get("air") or {}).get("bot_login")
+
+
 def _reports(repo, number, run):
     """The factory's own reports on ticket `number`, oldest first: its body and comments by `targets.air.bot_login`."""
-    bot = ((config.load().get("targets") or {}).get("air") or {}).get("bot_login")
+    bot = _bot()
     issue = json.loads(run(["issue", "view", str(number), "-R", repo, "--json", "body,createdAt,author,comments"]))
     mine = [{"body": c.get("body"), "at": c.get("createdAt")} for c in issue.get("comments") or []
             if bot and (c.get("author") or {}).get("login") == bot]
@@ -182,11 +186,16 @@ def _run_of(body):
 
 
 def close_passing(repo, results, run, run_id="doctor"):
-    """Close the `Doctor: <probe> fails` ticket of each probe that passes (`ok`; `skipped` is not a pass), when the
-    doctor's latest report on it (factory text whose `Factory-Run:` trailer starts with `doctor:`) carries this run's
-    trailer. Tickets are shared by title across environments: a ticket that another environment reported last stays
-    open (#1611). Other factory comments on the ticket, such as the router's, are not reports."""
+    """Close the `Doctor: <probe> fails` ticket of each probe that passes (`ok`; `skipped` is not a pass) (#1611).
+    Tickets are shared by title across environments, so each doctor run id's latest report on the ticket counts
+    (factory text whose `Factory-Run:` trailer starts with `doctor:`; the router's comments are not reports). An
+    environment that never reported the ticket leaves it alone. When every other environment's latest report is a
+    pass, the ticket closes; otherwise this environment says once that it passes here and names the others."""
     passing = {_title(r["probe"]): r["probe"] for r in results if r["result"] == "ok"}
+    if not _bot():
+        print(json.dumps({"probe": "report", "result": "denied",
+                          "detail": "targets.air.bot_login unset: passing Doctor tickets are not closed"}))
+        return
     if not passing:
         return
     try:
@@ -195,11 +204,22 @@ def close_passing(repo, results, run, run_id="doctor"):
         _report_denied("Doctor: passing probes", e)
         return
     for i in issues:
+        probe = passing[i["title"]]
         try:
-            runs = [x for x in (_run_of(m["body"]) for m in _reports(repo, i["number"], run))
-                    if x and x.startswith("doctor:")]  # the doctor's own reports; a router comment is not one
-            if runs and runs[-1] == run_id:
-                _close(repo, i["number"], passing[i["title"]], run, run_id)
+            latest = {}
+            for m in _reports(repo, i["number"], run):
+                rid = _run_of(m["body"])
+                if rid and rid.startswith("doctor:"):
+                    latest[rid] = m["body"]
+            if run_id not in latest:
+                continue
+            others = sorted(rid for rid, body in latest.items() if rid != run_id and not _is_pass(body))
+            if not others:
+                _close(repo, i["number"], probe, run, run_id)
+            elif not _is_pass(latest[run_id]):
+                env = run_id.removeprefix("doctor:")
+                run(["issue", "comment", str(i["number"]), "-R", repo, "--body", effects.tagged(
+                    f"`{probe}` passes in `{env}`; still open for {', '.join(others)}.\n\nFactory-Run: {run_id}")])
         except Exception as e:
             _report_denied(i["title"], e)
 
@@ -212,11 +232,18 @@ def _report_text(body):
     return re.sub(r"\n*Factory-Run:[^\n]*\s*$", "", body or "").strip()
 
 
-def _repeat(repo, number, body, run, now):
-    """Whether the factory already reported this detail on ticket `number`, or commented less than a day ago.
-    Only the factory's own text counts (`targets.air.bot_login`); a person's comment never silences the doctor."""
-    mine = _reports(repo, number, run)
-    if not mine:
+def _is_pass(body):
+    """Whether a doctor report says its probe passes: "`<probe>` passes again." or "`<probe>` passes in `<env>`"."""
+    return bool(re.match(r"`[^`]+` passes (?:again\.|in `[^`]+`[.;])", effects.untag(_report_text(body))))
+
+
+def _repeat(repo, number, body, run, now, run_id="doctor"):
+    """Whether this run (`run_id`, one per environment) already reported this detail on ticket `number`, or reported
+    less than a day ago. Only the factory's own text counts (`targets.air.bot_login`), so a person's comment never
+    silences the doctor, and only this run's, so another environment's report of the same detail does not either
+    (#1611). After this run's pass report a failure is always news."""
+    mine = [m for m in _reports(repo, number, run) if _run_of(m["body"]) == run_id]
+    if not mine or _is_pass(mine[-1]["body"]):
         return False
     last = mine[-1]
     if _report_text(last["body"]) == _report_text(body):
@@ -229,7 +256,7 @@ def _repeat(repo, number, body, run, now):
 
 def file_tickets(repo, failed, run, run_id="doctor", now=None):
     """Open `Doctor: <probe> fails` in the triage stage, or reuse the open one. A reused ticket gets a comment only
-    when the detail changed and the last report is over a day old."""
+    when the detail changed and this run's last report is over a day old, or this run has not reported it yet."""
     now = now or datetime.now(timezone.utc)
     for r in failed:
         title = _title(r["probe"])
@@ -239,7 +266,7 @@ def file_tickets(repo, failed, run, run_id="doctor", now=None):
             # Read every page: an older match beyond the first page would open a second ticket.
             match = next((i["number"] for i in _open_issues(repo, run) if i.get("title") == title), None)
             if match:
-                if not _repeat(repo, match, body, run, now):
+                if not _repeat(repo, match, body, run, now, run_id):
                     run(["issue", "comment", str(match), "-R", repo, "--body", body])
             else:
                 label = triage_label()
