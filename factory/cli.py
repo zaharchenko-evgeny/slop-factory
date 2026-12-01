@@ -168,6 +168,7 @@ def id_and(text, form):
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 TICKS = re.compile(r"`+")
+HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 
 
 def outside_code(text):
@@ -185,7 +186,19 @@ def outside_code(text):
                 fence = m[1]
                 continue
         prose.append(line)
-    text, out, i = "\n".join(prose), [], 0
+    blocks, block = [], []
+    for line in prose:  # a blank line or an ATX heading ends the paragraph; a code span never crosses it
+        if not line.strip() or HEADING.match(line):
+            blocks += ["\n".join(block), line]
+            block = []
+        else:
+            block.append(line)
+    blocks.append("\n".join(block))
+    return "\n".join(strip_spans(b) for b in blocks)
+
+
+def strip_spans(text):
+    out, i = [], 0
     while i < len(text):
         if text[i] == "\\" and text[i + 1:i + 2] == "`":
             out.append(text[i:i + 2])

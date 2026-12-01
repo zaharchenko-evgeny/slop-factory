@@ -374,9 +374,10 @@ class BeginEndTest(unittest.TestCase):
     def test_end_refuses_escaped_newline_outside_code(self):
         bs = "\\n"
         bad = [f"Line 1{bs}{bs}Line 2", f"a{bs}b", f"`x` then{bs}more", f"```\n{bs}\n```\n{bs}after", f"`{bs}` and {bs}",
-               f"a ~~~ b{bs}c", f"a ``` b{bs}c", f"\\`x\\`{bs}", f"```\nx\n``` y\n```\n{bs}", f"`a\\` {bs} `b`", f"    ```\n{bs}"]
+               f"a ~~~ b{bs}c", f"a ``` b{bs}c", f"\\`x\\`{bs}", f"```\nx\n``` y\n```\n{bs}", f"`a\\` {bs} `b`", f"    ```\n{bs}",
+               f"`a\n\n{bs} b`", f"`a\n# h`\n{bs}", f"# `h\n{bs} `", f"`a\n\n`{bs}", f"x `a\n  \n{bs}`"]
         good = ["Line 1\n\nLine 2", f"literal `{bs}` here", f"``a{bs}b`` ok", f"```\nprint('{bs}')\n```", "", f"~~~\n{bs}\n~~~",
-                f"  ```py\n{bs}\n  ```", f"````\n```\n{bs}\n````", f"`a\\` ok `{bs}`"]
+                f"  ```py\n{bs}\n  ```", f"````\n```\n{bs}\n````", f"`a\\` ok `{bs}`", f"`a\n{bs}\nb`", f"# h\n`{bs}`", f"`a\n\n`{bs}`"]
         self.tracker()
         self.assertEqual(self.run_cli("begin", "implement-medium", "event.json", "--tracker", "memory:tickets.json")[0], 0)
         for opt in ("--summary", "--reason", "--message", "--blocking"):
