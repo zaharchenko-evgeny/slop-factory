@@ -371,6 +371,23 @@ class BeginEndTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("malformed option", json.loads(out)["error"])
 
+    def test_end_refuses_escaped_newline_outside_code(self):
+        bs = "\\n"
+        bad = [f"Line 1{bs}{bs}Line 2", f"a{bs}b", f"`x` then{bs}more", f"```\n{bs}\n```{bs}after", f"`{bs}` and {bs}"]
+        good = ["Line 1\n\nLine 2", f"literal `{bs}` here", f"``a{bs}b`` ok", f"```\nprint('{bs}')\n```", "", f"~~~\n{bs}\n~~~"]
+        self.tracker()
+        self.assertEqual(self.run_cli("begin", "implement-medium", "event.json", "--tracker", "memory:tickets.json")[0], 0)
+        for opt in ("--summary", "--reason", "--message", "--blocking"):
+            wrap = (lambda t: f"B1 f.py:1 {t} | case: x") if opt == "--blocking" else (lambda t: t)
+            for text in bad:
+                code, out = self.run_cli("end", "done-low", opt, wrap(text))
+                self.assertEqual(code, 2, (opt, text, out))
+                self.assertIn(f"malformed option: {opt}", json.loads(out)["error"])
+            for text in good:
+                if not text and opt == "--blocking":
+                    continue
+                cli.handoff_of(cli.end_parser().parse_args(["done-low", opt, wrap(text)]))
+
     def test_end_lessons_reach_gate(self):
         tracker = self.tracker()
         self.assertEqual(self.run_cli("begin", "implement-medium", "event.json", *tracker)[0], 0)

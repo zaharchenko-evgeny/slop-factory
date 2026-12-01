@@ -166,6 +166,17 @@ def id_and(text, form):
     return parts[0], parts[1].strip()
 
 
+CODE_SPAN = re.compile(r"(`{3,}|~{3,}).*?(?:\1|\Z)|(`+).+?\2", re.S)
+
+
+def no_escaped_newline(name, text):
+    """Refuse a literal backslash-n outside code: a shell passes `\\n` inside double quotes unchanged (#1634)."""
+    if text and "\\n" in CODE_SPAN.sub("", text):
+        raise ValueError(f"--{name} holds a literal backslash-n; use real line breaks: "
+                         f"--{name} \"$(cat <<'EOF' ... EOF)\" (a `\\n` inside backticks or a fenced block is fine)")
+    return text
+
+
 def finding(text, severity):
     """`<id> <file> <finding> [| case: <repro>] [| unseen: <why an earlier round could not see it>]`; a blocking
     finding needs its case. `unseen` lets a re-review raise a new blocking finding on a file the fix did not change."""
@@ -221,6 +232,11 @@ def handoff_of(a):
     checks = [{"text": t, "result": "pass"} for t in a.passed] + [{"text": t, "result": "fail"} for t in a.failed]
     checks += [dict(zip(("text", "reason"), parted(t, " | ", "a not-run check's reason")), result="not-run")
                for t in a.not_run]
+    for name in ("reason", "summary", "reply", "text", "message", "verdict", "walkthrough"):
+        no_escaped_newline(name, getattr(a, name))
+    for name, items in (("blocking", a.blocking), ("minor", a.minor)):
+        for t in items:
+            no_escaped_newline(name, t)
     found = [finding(t, "blocking") for t in a.blocking] + [finding(t, "minor") for t in a.minor]
     for key, items in (("checks", checks), ("findings", found), ("slices", [slice_of(f) for f in a.slice]),
                        ("proposed_checks", a.propose_check), ("lessons", [lesson(t) for t in a.lesson])):

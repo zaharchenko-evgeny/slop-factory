@@ -49,6 +49,10 @@ command (`command -v factory`), never `uv run` or a path into the engine.
 | note for a later agent | `--note-for <fixer\|reviewer\|developer\|any>` with `--note-hint "…"`, `--note-repro "<cmd>"`, `--note-file <path>` (≤2,000 chars, no secrets) |
 | lesson for later runs | `--lesson "<project\|factory\|engine> <about> \| <text> \| evidence: <x>"` (evidence optional) |
 
+Write a multi-line Markdown value with real newlines, for example
+`--summary "$(cat <<'EOF'` … `EOF` `)"`. Never write `\n` inside `"..."`: the shell keeps it as two
+characters, and `factory end` refuses it (exit 2) outside code spans and fenced blocks.
+
 Example: `factory end <outcome> --summary "…" --blocking "B1 src/x.py:10 crashes on '' | case: x('') raises"`
 
 If `factory end` refuses (non-zero exit, error printed), fix the data and run
