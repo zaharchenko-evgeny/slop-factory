@@ -140,6 +140,7 @@ def mark(e, marker):
     if e["kind"] == "comment":
         e["value"] = f"{e['value']}\n\n{marker}"
     elif e["kind"] == "review":
+        e["from_marker"] = marker
         e["summary"] = f"{e.get('summary') or ''}\n\n{marker}"
     return e
 
