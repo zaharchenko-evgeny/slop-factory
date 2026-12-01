@@ -53,7 +53,7 @@ class TicketRecord:
 class PrRecord:
     """A ticket's pull request in one of its repositories (`repo`: the descriptor's name for it).
     `reviews`: {author, state, commit_id, focus, round, rereview, outcome, verdict, agent, assoc, submitted_at, bot,
-    findings, body}; `comments`: {id, author, author_type, body, at}; `events` like a ticket's; `ci`
+    findings, body}; `comments`: {id, author, author_type, author_is_bot, author_is_factory, body, at, url}; `events` like a ticket's; `ci`
     green|red|pending|none|unknown at `head`; `commit_date` the head commit's committer date; `can_write` login -> write
     access to the repository; `clean_advance` sha -> whether `head` only merged the base into it since `sha`;
     `unavailable` names failed optional reads in a partial snapshot."""
@@ -82,6 +82,7 @@ class PrRecord:
     product_changed: Mapping = field(default_factory=dict)  # sha -> whether a file outside `.factory/` changed from sha to `head` (#1535)
     behind: bool | None = None  # want "behind": the base has commits the head lacks
     ci_failure: dict | None = None  # want "ci_failure": the first failed step at the head
+    review_comments: list | None = None  # want "review_comments": inline diff comments, like `comments` plus path, line, commit_id
     unavailable: tuple = ()  # partial reads that failed; absent evidence must not become a negative fact
 
 
