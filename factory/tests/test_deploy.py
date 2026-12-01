@@ -2013,6 +2013,13 @@ class LabelPlanTest(unittest.TestCase):
         plan = self.plan([self.WEB])
         self.assertEqual(plan["label_plan"][self.DOCS], [])
 
+    def test_a_repository_on_another_host_gets_no_labels(self):  # #1631: `gh label` cannot reach it
+        space = "https://code.jetbrains.team/p/ij/repositories/ultimate-teamcity-config"
+        plan = definition_plan(lambda f: f["environments"]["engine"]["repositories"].append(
+            {"repo": space, "tracker": "none"}))
+        self.assertNotIn("ij/ultimate-teamcity-config", plan["label_plan"])
+        self.assertNotIn(space, plan["label_plan"])
+
     def test_plan_labels_only_where_copies_hear_events(self):
         """ADR-0027: the Slop ticket repositories get the labels; a context repository (`tracker: none`, not
         writable) gets none."""

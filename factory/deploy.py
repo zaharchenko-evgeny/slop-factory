@@ -567,8 +567,9 @@ def label_plan(nodes: dict, config: dict, tickets=(), defn=None) -> dict[str, li
     yt, pr_side = youtrack_repositories(config), pr_side_labels(config)
     out = {r: [x for x in common if x in pr_side] if r.lower() in yt else
            [*common, *([t["map_label"]] if i == 0 and t.get("map_label") else [])] for i, r in enumerate(tickets)}
-    for r in config.get("repositories") or []:
-        out.setdefault(repository(r)["fullName"], [])
+    for r in config.get("repositories") or []:  # labels are GitHub's: `gh` cannot reach another host (#1631)
+        if repository(r)["provider"] == "github":
+            out.setdefault(repository(r)["fullName"], [])
     risks = (t.get("risk_labels") or {"low": "risk:low", "high": "risk:high"}).values()
     triage = (t.get("stages") or {}).get("triage") or vocab.stage("triage")
     for doctor_repo in doctor_repos:  # its tickets and its `write:label` probe need them, also in a YouTrack repository
