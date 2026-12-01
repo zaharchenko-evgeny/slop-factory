@@ -487,6 +487,26 @@ class DoctorTest(unittest.TestCase):
                                                   {"environments": {"e": {"ci": {"workflow": "CI"}}}}, "e")
         self.assertEqual(other[0]["result"], "denied")  # only the permission's 403 is expected
 
+    def test_a_403_past_the_200_character_cut_is_still_a_missing_permission(self):
+        """#1621: gh repeats the commit URL before its message, so the 200-character detail loses the 403; the
+        permission is read from the whole error."""
+        url = f"repos/JetBrains/swe-tasks-corpus/commits/{'b' * 40}/check-runs"  # as long as the real one
+
+        class LongGh(FakeGh):
+            def __call__(self, args, token=None):
+                if args[0] == "api" and ("check-runs" in args[-1] or args[-1].endswith("/status")):
+                    raise RuntimeError(f"gh api {url} {url}: gh: Resource not accessible by integration (HTTP 403)")
+                return super().__call__(args, token)
+        got = {r["probe"]: r for r in github_probes.expected_ci_denials(
+            github_probes.repo_probes(REPO, LongGh(), "risk:low"), {"environments": {"e": {"ci": {"workflow": "CI"}}}}, "e")}
+        self.assertEqual((got["read:check-runs"]["result"], got["read:commit-statuses"]["result"]), ("skipped", "skipped"))
+        raw = []
+        doctor.probe(raw, "read:check-runs", lambda: LongGh()(["api", url]))
+        self.assertNotIn("403", raw[0]["detail"])  # the cut detail really lost it
+        self.assertTrue(raw[0]["forbidden"])
+        kept = {r["probe"]: r for r in github_probes.repo_probes(REPO, LongGh(), "risk:low")}
+        self.assertIn("checks: read", kept["read:check-runs"]["detail"])  # missing_permission names it anyway
+
     def test_probe_objects_are_deleted(self):
         for deny in ((), ("blocked_by", "update-branch")):
             gh = FakeGh(deny=deny)

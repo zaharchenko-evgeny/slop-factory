@@ -31,11 +31,15 @@ PERMISSION = {"read:check-runs": "checks", "read:commit-statuses": "statuses"}
 SAME_PERMISSION = "same missing app permission as above"
 
 
+def _forbidden(r):
+    """Whether denied result `r` is a missing permission: `doctor.probe` marks it from the whole error (#1621)."""
+    return r.get("forbidden") or "403" in r["detail"] or "not accessible" in r["detail"]
+
+
 def missing_permission(results):
     """Name the app permission once when the check-run or commit-status read is denied (403, #1424): the gate then
     reads GitHub Actions CI from the Actions API (`ci.workflow`) and a commit status reads `unknown`."""
-    lost = [r for r in results if r["probe"] in PERMISSION and r["result"] == "denied"
-            and ("403" in r["detail"] or "not accessible" in r["detail"])]
+    lost = [r for r in results if r["probe"] in PERMISSION and r["result"] == "denied" and _forbidden(r)]
     for r in lost[1:]:
         r["detail"] = SAME_PERMISSION
     if lost:
@@ -52,8 +56,7 @@ def expected_ci_denials(results, settings, env):
     if not ci.get("workflow") or ci.get("checks"):
         return results
     for r in results:
-        if r["probe"] in PERMISSION and r["result"] == "denied" and \
-                any(m in r["detail"] for m in ("403", "not accessible", SAME_PERMISSION)):
+        if r["probe"] in PERMISSION and r["result"] == "denied" and (_forbidden(r) or SAME_PERMISSION in r["detail"]):
             r["result"] = "skipped"
             r["detail"] = (f"the GitHub app lacks `{PERMISSION[r['probe']]}: read`; not needed: CI is read from Actions "
                            f"workflow `{ci['workflow']}` (ci.workflow)")[:200]
