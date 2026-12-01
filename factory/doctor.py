@@ -84,7 +84,14 @@ def probe(results, name, fn):
     except Skip as e:
         results.append({"probe": name, "result": "skipped", "detail": str(e)[:200]})
     except Exception as e:  # any gh failure of this probe is a denied permission
-        results.append({"probe": name, "result": "denied", "detail": str(e)[:200]})
+        # `forbidden`: a missing permission, read from the whole error: the detail is cut at 200 characters (#1621)
+        results.append({"probe": name, "result": "denied", "detail": str(e)[:200],
+                        **({"forbidden": True} if forbidden(e) else {})})
+
+
+def forbidden(e):
+    """Whether failure `e` is a 403 / `Resource not accessible` (a missing permission), from its whole text."""
+    return "403" in str(e) or "not accessible" in str(e)
 
 
 def run_probes(repo, env, nodes, run, risk_label, which=shutil.which, has_skill=None, run_id="doctor", environ=os.environ):
