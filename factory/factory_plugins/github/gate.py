@@ -1205,12 +1205,23 @@ class GitHubGateTracker(DescriptorPort):
                 unavailable.append(field)
                 return default
 
+        def comment(c, **extra):
+            u = c.get("user") or {}
+            login = u.get("login", "")
+            return {"id": c.get("id"), "author": login, "author_type": u.get("type", ""),
+                    "author_is_bot": u.get("type") == "Bot" or login.endswith("[bot]"),
+                    "author_is_factory": bool(getattr(self, "bot", None)) and login == self.bot,
+                    "body": c.get("body"), "at": c.get("created_at"), "url": c.get("html_url"), **extra}
+
         def read_comments():
-            return [{"id": c.get("id"), "author": (c.get("user") or {}).get("login", ""),
-                     "author_type": (c.get("user") or {}).get("type", ""), "body": c.get("body"), "at": c.get("created_at")}
-                    for c in self._list(f"issues/{pr['number']}/comments", repo=self.pr_repo)]
+            return [comment(c) for c in self._list(f"issues/{pr['number']}/comments", repo=self.pr_repo)]
+
+        def read_review_comments():
+            return [comment(c, path=c.get("path"), line=c.get("line") or c.get("original_line"), commit_id=c.get("commit_id"))
+                    for c in self._list(f"pulls/{pr['number']}/comments", repo=self.pr_repo)]
 
         comments = read_field("comments", read_comments, [])
+        review_comments = read_field("review_comments", read_review_comments, []) if "review_comments" in want else None
         behind = None
         if ("behind" in want or partial) and pr.get("state") == "open":
             behind = read_field("behind", lambda: self._api(
@@ -1228,7 +1239,7 @@ class GitHubGateTracker(DescriptorPort):
                         requested_reviewers=requested_reviewers, requested_teams=requested_teams,
                         body=pr.get("body"), author=user.get("login", ""), author_type=user.get("type", ""),
                         updated_at=pr.get("updated_at"), reviews=reviews, comments=comments,
-                        events=events, ci=ci, commit_date=commit_date,
+                        events=events, ci=ci, commit_date=commit_date, review_comments=review_comments,
                         can_write=Lazy(self._can_write),
                         clean_advance=Lazy(lambda old: self._clean_base_advance(old, head, pr)), behind=behind,
                         product_changed=Lazy(lambda old: any(not f["filename"].startswith(".factory/") for f in self._api(
