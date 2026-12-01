@@ -7,7 +7,7 @@ import os
 import uuid
 
 import plugins
-from doctor import probe
+from doctor import Skip, probe
 from effects import tagged
 from factory_plugins.github import tracker as github_tracker
 from factory_plugins.github import wake
@@ -46,7 +46,7 @@ def run_log(api, run, repo):
     """Fetch the log of the latest successful workflow run (a run list alone does not need the logs permission)."""
     runs = json.loads(api(f"repos/{repo}/actions/runs?per_page=1&status=success"))["workflow_runs"]
     if not runs:
-        raise RuntimeError("no finished workflow run to read a log from")
+        raise Skip("no successful workflow run to read a log from")  # no CI or no green run yet: nothing to read
     return run(["run", "view", str(runs[0]["id"]), "-R", repo, "--log"])[:50]
 
 

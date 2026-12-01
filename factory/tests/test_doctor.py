@@ -72,7 +72,7 @@ class FakeGh:
             items = getattr(self, "pr_items", []) + items
             return json.dumps([items[i:i + 100] for i in range(0, len(items), 100)] or [[]])
         if args[0] == "api" and "/actions/runs" in args[-1]:
-            return json.dumps({"workflow_runs": [{"id": 7}]})
+            return json.dumps({"workflow_runs": getattr(self, "runs", [{"id": 7}])})
         if args[:2] == ["run", "view"]:
             return "log line"
         if args[0] == "api" and args[-1].endswith("/commits/main"):
@@ -416,6 +416,100 @@ class DoctorTest(unittest.TestCase):
         got = run(FakeGh(deny=("run view",)))
         self.assertEqual(got["read:actions-run-logs"]["result"], "denied")
 
+    def test_no_successful_run_is_skipped_and_files_no_ticket(self):
+        """#1611: a repository without CI or a green run has no log to read; that is not a denial."""
+        gh = FakeGh()
+        gh.runs = []
+        got = run(gh)["read:actions-run-logs"]
+        self.assertEqual((got["result"], got["detail"]), ("skipped", "no successful workflow run to read a log from"))
+        self.assertFalse(doctor.failing(got))
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"FACTORY_ENV": "engine"}), contextlib.redirect_stdout(out):
+            doctor.main(run=gh)
+        titles = [c[c.index("--title") + 1] for c in gh.calls if c[:2] == ["issue", "create"]]
+        self.assertNotIn("Doctor: read:actions-run-logs fails", titles)
+
+    def test_skipped_alone_exits_0(self):
+        gh = FakeGh()
+        results = [{"probe": "read:issues", "result": "ok", "detail": ""},
+                   {"probe": "read:actions-run-logs", "result": "skipped", "detail": "no run"}]
+        with mock.patch.dict(os.environ, {"FACTORY_ENV": "engine"}), \
+                mock.patch.object(doctor, "run_probes", return_value=results), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(doctor.main(run=gh), 0)
+        titles = [c[c.index("--title") + 1] for c in gh.calls if c[:2] == ["issue", "create"]]
+        self.assertEqual(titles, ["Factory health: engine"])
+
+
+class ClosePassingTest(unittest.TestCase):
+    """#1611: a probe from `run_probes` that passes closes its ticket when this environment reported it last."""
+    TITLE = "Doctor: env:X fails"
+    OK = [{"probe": "env:X", "result": "ok", "detail": "engine"}]
+
+    def gh(self, body_run, comment_runs=(), comment_author=BOT):
+        gh = FakeGh(open_tickets=[(7, self.TITLE), (8, "Doctor: env:Y fails")])
+        report = lambda r: f"[factory]\nSet `X`.\n\nFactory-Run: {r}"  # noqa: E731
+        gh.views[7] = {"body": report(body_run), "createdAt": "2026-11-14T08:00:00Z", "author": {"login": BOT},
+                       "comments": [{"body": report(r), "createdAt": "2026-11-14T09:00:00Z",
+                                     "author": {"login": comment_author}} for r in comment_runs]}
+        return gh
+
+    def closes(self, gh):
+        return [c for c in gh.calls if c[:2] == ["issue", "close"]]
+
+    def test_latest_report_from_this_environment_closes_the_ticket(self):
+        gh = self.gh("doctor:engine")
+        doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
+        closes = self.closes(gh)
+        self.assertEqual([c[2] for c in closes], ["7"])
+        self.assertEqual(closes[0][closes[0].index("--comment") + 1],
+                         "[factory]\n`env:X` passes again.\n\nFactory-Run: doctor:engine")
+        self.assertEqual([c[2] for c in gh.calls if c[:2] == ["issue", "view"]], ["7"])  # only the matching ticket
+        self.assertEqual(len([c for c in gh.calls if c[0] == "api"]), 1)  # one list call
+
+    def test_another_environment_reported_last_stays_open(self):
+        for name, gh in (("body names another env", self.gh("doctor:team")),
+                         ("latest bot comment names another env", self.gh("doctor:engine", ["doctor:team"]))):
+            with self.subTest(name):
+                doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
+                self.assertEqual(self.closes(gh), [])
+
+    def test_a_later_router_comment_is_not_a_report(self):
+        for name, comments in (("intake trailer", ["intake 123"]), ("no trailer", None)):
+            with self.subTest(name):
+                gh = self.gh("doctor:engine", ["intake 123"])
+                if comments is None:
+                    gh.views[7]["comments"][0]["body"] = "[factory]\nRouted to triage."
+                doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
+                self.assertEqual([c[2] for c in self.closes(gh)], ["7"])
+        gh = self.gh("doctor:team", ["intake 123"])  # the router comment does not hide another env's report either
+        doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
+        self.assertEqual(self.closes(gh), [])
+
+    def test_a_person_s_comment_does_not_count_and_skipped_does_not_close(self):
+        gh = self.gh("doctor:engine", ["doctor:team"], comment_author="alice")
+        doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
+        self.assertEqual([c[2] for c in self.closes(gh)], ["7"])
+        gh = self.gh("doctor:engine")
+        doctor.close_passing(REPO, [{**self.OK[0], "result": "skipped"}], gh, "doctor:engine")
+        self.assertEqual(gh.calls, [])
+
+    def test_main_closes_a_passing_env_probe_ticket(self):
+        gh = self.gh("doctor:engine")
+        with mock.patch.dict(os.environ, {"FACTORY_ENV": "engine"}), \
+                mock.patch.object(doctor, "run_probes", return_value=self.OK), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(doctor.main(run=gh), 0)
+        self.assertEqual([c[2] for c in self.closes(gh)], ["7"])
+
+    def test_a_denied_close_is_reported_not_raised(self):
+        gh = self.gh("doctor:engine")
+        gh.deny = ("issue close",)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            doctor.close_passing(REPO, self.OK, gh, "doctor:engine")
+        report = json.loads(out.getvalue())
+        self.assertEqual((report["probe"], report["result"]), ("report", "denied"))
+        self.assertIn(self.TITLE, report["detail"])
+
 
 
 class FakeGate:
@@ -539,3 +633,9 @@ class HealthIssueTest(unittest.TestCase):
         self.assertTrue(patch_call[3].endswith("/issues/10"))
         self.assertIn("**1 of 2 checks fail**", patch_call[-1])
         self.assertIn("unset \\| here next", patch_call[-1])
+
+    def test_skipped_is_shown_but_does_not_count_as_failing(self):
+        body = doctor.health_body("team", [{"probe": "read:issues", "result": "ok", "detail": ""},
+                                           {"probe": "read:actions-run-logs", "result": "skipped", "detail": "no run"}], "r1")
+        self.assertIn("**0 of 2 checks fail**", body)
+        self.assertIn("| `read:actions-run-logs` | skipped | no run |", body)

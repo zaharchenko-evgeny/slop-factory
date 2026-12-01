@@ -6,8 +6,9 @@
 """`factory doctor`: probe, in this Air environment, every write the gate makes, every read it needs and every tool.
 
 Writes run on a probe issue, a child issue and a probe PR that the doctor creates and then deletes. Output: one JSON
-line per probe, `{"probe", "result": ok|denied|missing|fail, "detail"}`; exit 1 on any failure. A failed probe opens or
-updates the ticket `Doctor: <probe> fails`; if filing that ticket is denied, a `report` probe line records the failure.
+line per probe, `{"probe", "result": ok|skipped|denied|missing|fail, "detail"}`; exit 1 on any failure (`skipped` is
+none). A failed probe opens or updates the ticket `Doctor: <probe> fails`, and one that passes closes the ticket when this
+environment made the factory's latest report on it; if filing that ticket is denied, a `report` probe line records it.
 Needs `FACTORY_ENV` (read, write, ops) for the tool check. Also one `env:<NAME>` probe per variable and secret that the
 environment declares: `ok` when set and non-empty, `missing` otherwise. In the environments that write to the
 `role: project` repositories, one `write:label:<owner/repo>` probe per such repository.
@@ -67,10 +68,21 @@ def env_needs_tiers(nodes):
     return sorted({t for n in nodes["nodes"].values() for t in n.get("tiers") or []})
 
 
+class Skip(Exception):
+    """A probe with nothing to check here (#1611): result `skipped`, the message its detail. Not a failure."""
+
+
+def failing(r):
+    """Whether result `r` is a failure: it files a ticket, counts in the health issue and makes the exit code 1."""
+    return r["result"] not in ("ok", "skipped")
+
+
 def probe(results, name, fn):
     try:
         detail = fn()
         results.append({"probe": name, "result": "ok", "detail": str(detail or "")[:200]})
+    except Skip as e:
+        results.append({"probe": name, "result": "skipped", "detail": str(e)[:200]})
     except Exception as e:  # any gh failure of this probe is a denied permission
         results.append({"probe": name, "result": "denied", "detail": str(e)[:200]})
 
@@ -121,17 +133,75 @@ def triage_label():
         return None
 
 
+def _title(probe):
+    return f"Doctor: {probe} fails"
+
+
+def _report_denied(title, e):
+    print(json.dumps({"probe": "report", "result": "denied", "detail": f"{title}: {e}"[:200]}))
+
+
+def _close(repo, number, probe, run, run_id):
+    run(["issue", "close", str(number), "-R", repo, "--comment",
+         effects.tagged(f"`{probe}` passes again.\n\nFactory-Run: {run_id}")])
+
+
 def close_ticket(repo, probe, run, run_id="doctor"):
     """Close the open `Doctor: <probe> fails` ticket, with a comment, once the probe passes again."""
-    title = f"Doctor: {probe} fails"
+    title = _title(probe)
     try:
         found = json.loads(run(["issue", "list", "-R", repo, "--state", "open", "--search", f'"{title}" in:title',
                                 "--json", "number,title"]))
         for n in [i["number"] for i in found if i["title"] == title]:
-            run(["issue", "close", str(n), "-R", repo, "--comment",
-                 effects.tagged(f"`{probe}` passes again.\n\nFactory-Run: {run_id}")])
+            _close(repo, n, probe, run, run_id)
     except Exception as e:
-        print(json.dumps({"probe": "report", "result": "denied", "detail": f"{title}: {e}"[:200]}))
+        _report_denied(title, e)
+
+
+def _open_issues(repo, run):
+    """Every open issue of `repo`, pull requests left out. The list API reads at once; the search index lags."""
+    pages = json.loads(run(["api", "--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100"]))
+    return [i for page in pages for i in page if "pull_request" not in i]
+
+
+def _reports(repo, number, run):
+    """The factory's own reports on ticket `number`, oldest first: its body and comments by `targets.air.bot_login`."""
+    bot = ((config.load().get("targets") or {}).get("air") or {}).get("bot_login")
+    issue = json.loads(run(["issue", "view", str(number), "-R", repo, "--json", "body,createdAt,author,comments"]))
+    mine = [{"body": c.get("body"), "at": c.get("createdAt")} for c in issue.get("comments") or []
+            if bot and (c.get("author") or {}).get("login") == bot]
+    if bot and (issue.get("author") or {}).get("login") == bot:
+        mine.insert(0, {"body": issue.get("body"), "at": issue.get("createdAt")})
+    return mine
+
+
+def _run_of(body):
+    """The `Factory-Run:` trailer that `body` ends with, or None."""
+    m = re.search(r"(?:^|\n)Factory-Run:[ \t]*([^\n]*?)\s*$", body or "")
+    return m and m.group(1)
+
+
+def close_passing(repo, results, run, run_id="doctor"):
+    """Close the `Doctor: <probe> fails` ticket of each probe that passes (`ok`; `skipped` is not a pass), when the
+    doctor's latest report on it (factory text whose `Factory-Run:` trailer starts with `doctor:`) carries this run's
+    trailer. Tickets are shared by title across environments: a ticket that another environment reported last stays
+    open (#1611). Other factory comments on the ticket, such as the router's, are not reports."""
+    passing = {_title(r["probe"]): r["probe"] for r in results if r["result"] == "ok"}
+    if not passing:
+        return
+    try:
+        issues = [i for i in _open_issues(repo, run) if i.get("title") in passing]
+    except Exception as e:
+        _report_denied("Doctor: passing probes", e)
+        return
+    for i in issues:
+        try:
+            runs = [x for x in (_run_of(m["body"]) for m in _reports(repo, i["number"], run))
+                    if x and x.startswith("doctor:")]  # the doctor's own reports; a router comment is not one
+            if runs and runs[-1] == run_id:
+                _close(repo, i["number"], passing[i["title"]], run, run_id)
+        except Exception as e:
+            _report_denied(i["title"], e)
 
 
 COMMENT_EVERY = timedelta(days=1)
@@ -145,12 +215,7 @@ def _report_text(body):
 def _repeat(repo, number, body, run, now):
     """Whether the factory already reported this detail on ticket `number`, or commented less than a day ago.
     Only the factory's own text counts (`targets.air.bot_login`); a person's comment never silences the doctor."""
-    bot = ((config.load().get("targets") or {}).get("air") or {}).get("bot_login")
-    issue = json.loads(run(["issue", "view", str(number), "-R", repo, "--json", "body,createdAt,author,comments"]))
-    mine = [{"body": c.get("body"), "at": c.get("createdAt")} for c in issue.get("comments") or []
-            if bot and (c.get("author") or {}).get("login") == bot]
-    if bot and (issue.get("author") or {}).get("login") == bot:
-        mine.insert(0, {"body": issue.get("body"), "at": issue.get("createdAt")})
+    mine = _reports(repo, number, run)
     if not mine:
         return False
     last = mine[-1]
@@ -167,15 +232,12 @@ def file_tickets(repo, failed, run, run_id="doctor", now=None):
     when the detail changed and the last report is over a day old."""
     now = now or datetime.now(timezone.utc)
     for r in failed:
-        title = f"Doctor: {r['probe']} fails"
+        title = _title(r["probe"])
         body = env_ticket_body(r, run_id) if r["probe"].startswith("env:") and r["result"] == "missing" else \
             effects.tagged(f"`factory doctor` probe `{r['probe']}`: {r['result']}. {r['detail']}\n\nFactory-Run: {run_id}")
         try:
-            # The list API reads at once; the search index lags and let a second ticket open for the same probe.
             # Read every page: an older match beyond the first page would open a second ticket.
-            pages = json.loads(run(["api", "--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100"]))
-            match = next((i["number"] for page in pages for i in page
-                          if i.get("title") == title and "pull_request" not in i), None)
+            match = next((i["number"] for i in _open_issues(repo, run) if i.get("title") == title), None)
             if match:
                 if not _repeat(repo, match, body, run, now):
                     run(["issue", "comment", str(match), "-R", repo, "--body", body])
@@ -183,14 +245,14 @@ def file_tickets(repo, failed, run, run_id="doctor", now=None):
                 label = triage_label()
                 run(["issue", "create", "-R", repo, "--title", title, "--body", body, *(["--label", label] if label else [])])
         except Exception as e:
-            print(json.dumps({"probe": "report", "result": "denied", "detail": f"{title}: {e}"[:200]}))
+            _report_denied(title, e)
 
 
 def health_body(env, results, run_id):
     """The text of environment `env`'s `Factory health` issue: a headline, the action, and every probe collapsed."""
-    bad = [r for r in results if r["result"] != "ok"]
+    bad = [r for r in results if failing(r)]
     cell = lambda t: re.sub(r"\s+", " ", str(t or "")).replace("|", "\\|")[:200]  # noqa: E731
-    rows = "\n".join(f"| `{r['probe']}` | {r['result'] if r['result'] == 'ok' else '**' + r['result'] + '**'} | "
+    rows = "\n".join(f"| `{r['probe']}` | {r['result'] if not failing(r) else '**' + r['result'] + '**'} | "
                      f"{cell(r.get('detail'))} |" for r in results)
     you = "open the `Doctor: <probe> fails` ticket of each failing check" if bad else "nothing, for your information"
     return effects.tagged(f"**{len(bad)} of {len(results)} checks fail** in `{env}`.\n**You:** {you}.\n\n"
@@ -203,14 +265,13 @@ def health_issue(repo, env, results, run, run_id="doctor"):
     stage label, so no node triages it; a new failure kind still opens its own `Doctor:` ticket (offline-eval-factory Q4)."""
     title, body = f"Factory health: {env}", health_body(env, results, run_id)
     try:
-        pages = json.loads(run(["api", "--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100"]))
-        found = next((i for page in pages for i in page if i.get("title") == title and "pull_request" not in i), None)
+        found = next((i for i in _open_issues(repo, run) if i.get("title") == title), None)
         if found is None:
             run(["issue", "create", "-R", repo, "--title", title, "--body", body])
         elif _report_text(found.get("body")) != _report_text(body):
             run(["api", "-X", "PATCH", f"repos/{repo}/issues/{found['number']}", "-f", f"body={body}"])
     except Exception as e:
-        print(json.dumps({"probe": "report", "result": "denied", "detail": f"{title}: {e}"[:200]}))
+        _report_denied(title, e)
 
 
 NS = "factory"  # probe names, not labels
@@ -296,7 +357,7 @@ def drift_probe(dry_run):
 
 def report_engine(repo, results, run, run_id="doctor"):
     """A failed engine probe opens or updates its ticket; one that passes again comments on it and closes it."""
-    file_tickets(repo, [r for r in results if r["result"] != "ok"], run, run_id)
+    file_tickets(repo, [r for r in results if failing(r)], run, run_id)
     for r in results:
         if r["result"] == "ok":
             close_ticket(repo, r["probe"], run, run_id)
@@ -358,9 +419,10 @@ def main(argv=None, run=None):
     engine = engine_probes(settings) if "--engine" in (argv or []) else []
     for r in [*results, *engine]:
         print(json.dumps(r))
-    failed = [r for r in [*results, *engine] if r["result"] != "ok"]
-    if any(r["result"] != "ok" for r in results):
-        file_tickets(repo, [r for r in results if r["result"] != "ok"], run, run_id)
+    failed = [r for r in [*results, *engine] if failing(r)]
+    if any(failing(r) for r in results):
+        file_tickets(repo, [r for r in results if failing(r)], run, run_id)
+    close_passing(repo, results, run, run_id)
     if engine:
         report_engine(repo, engine, run, run_id)
     health_issue(repo, env, [*results, *engine], run, run_id)
