@@ -21,6 +21,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))
 import config as cfg  # noqa: E402
 cfg.set_team(HERE / "fixtures/v2")
+import definition  # noqa: E402
 import doctor  # noqa: E402
 import nodes  # noqa: E402
 from factory_plugins.github import probes as github_probes  # noqa: E402
@@ -129,6 +130,55 @@ class YouTrackDoctorTest(unittest.TestCase):
     def test_unset_token_is_missing(self):
         got = youtrack_probes.youtrack_probes({"tracker": {"url": "u", "project": "LME"}}, [], {})
         self.assertEqual([r["result"] for r in got], ["missing"])
+
+
+class EnvRepositoryTest(unittest.TestCase):
+    """#1612: a YouTrack team's environment with no GitHub Issues repository probes and files in its own writable
+    repository, which its token reaches, not in the code host."""
+    DEFN = {"factory": {"tracker": {"adapter": "youtrack", "project": "LME"}, "environments": {
+        "harbor-infra": {"repositories": [{"repo": "https://github.com/JetBrains/harbor-infra.git", "write": True},
+                                          {"repo": "JetBrains/jbeval"}]},
+        "read-only": {"repositories": [{"repo": "JetBrains/harbor-infra"}]}}}}
+    SETTINGS = {"tracker": {"adapter": "youtrack"}, "code_host": {"repository": "JetBrains/jbeval"}}
+
+    def repository(self, environ, settings=None):
+        with mock.patch.dict(os.environ, environ):
+            if "FACTORY_ENV_REPOSITORY" not in environ:
+                os.environ.pop("FACTORY_ENV_REPOSITORY", None)
+            return doctor.ticket_repository(settings or self.SETTINGS, None, self.DEFN)
+
+    def test_the_writable_env_repository_wins_over_the_code_host(self):
+        got = self.repository({"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "jetbrains/harbor-infra"})
+        self.assertEqual(got, "JetBrains/harbor-infra")
+
+    def test_an_env_repository_that_is_not_writable_keeps_the_old_fallback(self):
+        self.assertEqual(self.repository({"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/other"}),
+                         "JetBrains/jbeval")
+        tracker_repo = {**self.SETTINGS, "tracker": {"adapter": "youtrack", "repository": "me/tickets"}}
+        self.assertEqual(self.repository({"FACTORY_ENV": "read-only", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"},
+                                         tracker_repo), "me/tickets")
+
+    def test_unset_env_repository_keeps_the_code_host(self):
+        self.assertEqual(self.repository({"FACTORY_ENV": "harbor-infra"}), "JetBrains/jbeval")
+
+    def test_a_given_environment_ignores_this_run_environment(self):
+        with mock.patch.dict(os.environ, {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"}):
+            self.assertEqual(doctor.ticket_repository(self.SETTINGS, "harbor-infra", self.DEFN), "JetBrains/jbeval")
+            self.assertEqual(doctor.ticket_repository(self.SETTINGS, "harbor-infra", self.DEFN, "JetBrains/harbor-infra"),
+                             "JetBrains/harbor-infra")
+
+    def test_main_probes_and_files_in_the_environment_repository(self):
+        seen = []
+        env = {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(doctor.nodes_mod, "load", lambda: {"environments": {"harbor-infra": {}}, "nodes": {}}), \
+                mock.patch.object(doctor.config, "load", lambda: self.SETTINGS), \
+                mock.patch.object(definition, "present", lambda root: True), \
+                mock.patch.object(definition, "load", lambda root: self.DEFN), \
+                mock.patch.object(doctor, "run_probes", lambda repo, *a, **k: seen.append(("probes", repo)) or []), \
+                mock.patch.object(doctor, "health_issue", lambda repo, *a, **k: seen.append(("health", repo))):
+            doctor.main([], run=lambda a: "")
+        self.assertEqual(seen, [("probes", "JetBrains/harbor-infra"), ("health", "JetBrains/harbor-infra")])
 
 
 class ProjectWriteProbeTest(unittest.TestCase):

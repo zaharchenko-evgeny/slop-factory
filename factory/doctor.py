@@ -390,17 +390,23 @@ def report_engine(repo, results, run, run_id="doctor"):
             close_ticket(repo, r["probe"], run, run_id)
 
 
-def ticket_repository(settings, env=None, defn=None):
+def ticket_repository(settings, env=None, defn=None, own=None):
     """The GitHub repository the doctor and reconcile file their tickets in: `tracker.repository`, else the code host.
     When the team's tracker is not GitHub Issues, environment `env` (FACTORY_ENV) with a GitHub Issues repository files
-    there: the run's token reaches it, the code host can be in another organization (offline-eval-factory#90)."""
-    env = os.environ.get("FACTORY_ENV") if env is None else env
+    there: the run's token reaches it, the code host can be in another organization (offline-eval-factory#90).
+    Without one, it files in `own`, the environment's own repository, when that is a `write: true` repository of
+    `env`: Air's token reaches it, the code host's may not (#1612). With no `env`, both come from this run
+    (FACTORY_ENV, FACTORY_ENV_REPOSITORY); with one, `own` is used as given."""
+    if env is None:
+        env, own = os.environ.get("FACTORY_ENV"), os.environ.get("FACTORY_ENV_REPOSITORY")
     if env and settings["tracker"].get("adapter") not in (None, "github-issues"):
         import definition
         if defn is None and definition.present(config.team_root()):
             defn = definition.load(config.team_root())
-        home = next((r["repo"] for r in (definition.repositories(defn, env) if defn else [])
-                     if (r["tracker"] or {}).get("adapter") == "github-issues"), None)
+        repos = definition.repositories(defn, env) if defn else []
+        home = next((r["repo"] for r in repos if (r["tracker"] or {}).get("adapter") == "github-issues"), None)
+        own = definition.full_name(own or "").lower()
+        home = home or next((r["repo"] for r in repos if own and r["write"] and r["repo"].lower() == own), None)
         if home:
             return home
     return settings["tracker"].get("repository") or config.vcs(settings)["repository"]
@@ -440,7 +446,7 @@ def main(argv=None, run=None):
         return 2
     settings = config.load()
     run = run or issue_run(settings)  # the doctor files its tickets where the tracker's plugin says
-    repo = ticket_repository(settings, env)
+    repo = ticket_repository(settings, env, own=os.environ.get("FACTORY_ENV_REPOSITORY"))
     run_id = f"doctor:{env}"
     results = run_probes(repo, env, nodes_mod.load(), run, (settings["tracker"].get("risk_labels") or {"low": "risk:low"})["low"], run_id=run_id)
     engine = engine_probes(settings) if "--engine" in (argv or []) else []

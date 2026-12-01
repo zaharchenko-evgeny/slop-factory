@@ -210,7 +210,7 @@ def plan_air(nodes: dict, config: dict) -> dict:
     urls = {r["name"]: definition.full_name(r["url"]) for r in config.get("repositories") or []}
     for env, node_name, variant in [(e, None, None) for e in used if e in unscoped] + scoped:
         d = envs_def[env]
-        repo = variant or repos.get(d["repository"]) or primary
+        repo = variant or core.env_checkout(config, d)
         own = definition.full_name(repo["url"])  # Air's GH_TOKEN writes it: a repository's `token` is for the others
         variables = {**(d.get("variables") or {}), "FACTORY_ENV": env, "FACTORY_ENV_REPOSITORY": own,
                      **({"FACTORY_NODE": node_name} if node_name else {})}
