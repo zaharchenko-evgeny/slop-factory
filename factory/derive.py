@@ -12,6 +12,14 @@ from dataclasses import dataclass, field
 import vocab
 from gate_port import PR_DEFAULTS, combine_prs, fix_round_count
 
+FROM = re.compile(r"<!-- factory:from (\S+?)( reply)? -->")  # the marker `gate.comment_marker` writes on a factory comment
+
+
+def factory_authored(c):
+    """True when comment `c` is the factory's: its own login, or the marker (a YouTrack team posts with the owner's token)."""
+    return bool(c["author_is_factory"] or FROM.search(c["body"] or ""))
+
+
 NOTE_FIELDS, NOTE_FOR, NOTE_MAX = ("for", "files", "repro", "hint", "context"), ("fixer", "reviewer", "developer", "any"), 2000
 NOTES = re.compile(r"<!-- factory:agent-notes\s*(\{.*?\})\s*-->", re.S)
 SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)|\bAIza[\w-]{35}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}"
@@ -238,7 +246,7 @@ def facts(ticket, prs, rules, children=None):
     comments = ticket.comments
     f["comments"] = comments
     got = [(c["at"], n) for c in comments if c["at"] >= since
-           for n in parse_notes(c["body"], "", "Bot" if c["author_is_factory"] else "User")]
+           for n in parse_notes(c["body"], "", "Bot" if factory_authored(c) else "User")]
     if st == "needs-answers":
         waiting = [e for e in events if e["kind"] == "labeled" and e["value"] == stages["needs-answers"]]
         if waiting and comments:
@@ -246,8 +254,8 @@ def facts(ticket, prs, rules, children=None):
             ready = [e for e in events if e["kind"] == "labeled" and e["value"] in (stages["triage"], stages["ready"])]
             setter = ready[-1]["actor"] if ready else None
             # newer than the question and than the factory's latest comment, so a follow-up question waits (#1534)
-            started = max([started, *(c["at"] or "" for c in comments if c["author_is_factory"])])
-            f["answered"] = any(c["at"] > started and not c["author_is_bot"] and
+            started = max([started, *(c["at"] or "" for c in comments if factory_authored(c))])
+            f["answered"] = any(c["at"] > started and not c["author_is_bot"] and not factory_authored(c) and
                                 (c["author"] == setter or ticket.can_answer[c["author"]])
                                 for c in comments)
     if st == "split":
