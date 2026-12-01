@@ -518,6 +518,11 @@ class DoctorTest(unittest.TestCase):
                 if want == "skipped":
                     self.assertIn("`CI`", by["read:commit-statuses"]["detail"])
                     self.assertFalse(doctor.failing(by["read:check-runs"]))
+        settings = {"environments": {"e": {"ci": {"none": True}}}}  # #1626: no CI needs neither permission
+        got = {r["probe"]: r for r in github_probes.expected_ci_denials(
+            github_probes.repo_probes(REPO, FakeGh(deny=deny), "risk:low"), settings, "e")}
+        self.assertEqual((got["read:check-runs"]["result"], got["read:commit-statuses"]["result"]), ("skipped", "skipped"))
+        self.assertIn("ci: none", got["read:check-runs"]["detail"])
         other = github_probes.expected_ci_denials([{"probe": "read:check-runs", "result": "denied", "detail": "HTTP 500"}],
                                                   {"environments": {"e": {"ci": {"workflow": "CI"}}}}, "e")
         self.assertEqual(other[0]["result"], "denied")  # only the permission's 403 is expected

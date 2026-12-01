@@ -100,6 +100,7 @@
           "ci": {"type": "object", "additionalProperties": false,
                  "properties": {"checks": {"type": "array", "items": {"type": "string"},
                                            "description": "Names of the check runs and commit statuses that count as CI; overrides the base branch's required status checks."},
+                               "none": {"const": true, "description": "The environment has no CI (#1626): the CI fact is `none`, nothing is read."},
                                "workflow": {"type": "string",
                                             "description": "The GitHub Actions workflow that is the CI, read from the Actions API when the app cannot read check runs (#1424)."}}},
           "tokens": {"type": "object", "additionalProperties": {"type": "string"},

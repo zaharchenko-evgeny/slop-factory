@@ -2421,6 +2421,16 @@ class RequiredChecksTest(unittest.TestCase):
         for env, want in [("dev", ["a"]), ("other", []), ("", []), ("none", [])]:
             self.assertEqual(M_GH.ci_checks_of(c, {"FACTORY_ENV": env}), want)
 
+    def test_ci_none_reads_nothing_and_is_none(self):
+        """#1626: an environment with `ci: none` has no CI: no rules, check-runs or status read; the fact is `none`."""
+        def run(args):
+            raise AssertionError(f"no CI read with ci: none: {args}")
+        self.assertEqual(M_GH.head_ci(M_GH.head_checks(run, "o/r", "s", none=True))[0], "none")
+        c = {"environments": {"dev": {"ci": {"none": True}}, "other": {"ci": {"checks": ["a"]}}}}
+        self.assertEqual([M_GH.ci_none_of(c, {"FACTORY_ENV": e}) for e in ("dev", "other", "")], [True, False, False])
+        host = M_GH.GitHubCodeHost("o/r", run, ci_none=True)
+        self.assertEqual(M_GH.head_ci(host.head_checks("o/r", "s"))[0], "none")
+
     def test_a_failed_rules_read_raises(self):
         def run(args):
             raise RuntimeError("HTTP 403")

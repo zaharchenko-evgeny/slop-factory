@@ -656,6 +656,9 @@ def errors(defn):
         repos = (spec or {}).get("repositories") or []
         if not repos:  # compiling needs a repository for the node output (`_primary`)
             errs.append(f"empty-environment: environments.{e}: lists no repositories")
+        ci = (spec or {}).get("ci")
+        if ci is not None and ci != "none" and not isinstance(ci, dict):
+            errs.append(f"bad-ci: environments.{e}.ci: a mapping (`checks`, `workflow`) or `none` (no CI, #1626)")
         env_roles = (spec or {}).get("roles") or []
         if not isinstance(env_roles, list) or not all(isinstance(r, str) for r in env_roles):
             errs.append(f"bad-roles: environments.{e}.roles: a list of role names")
@@ -712,7 +715,8 @@ def errors(defn):
                     label = effect.get("label") or effect.get("unlabel")
                     pr_labels.setdefault(label, set()).add(full_name(source_repo))
     for source_env in envs.values():
-        if (source_env or {}).get("ci"):
+        ci = ci_block((source_env or {}).get("ci"))
+        if ci and not ci.get("none"):  # `ci: none` (#1626): no CI, no ci-green/ci-red labels
             source_repo = _primary(defn, source_env) if source_env.get("repositories") else ""
             for state in ("green", "red"):
                 label = f"{label_prefix(defn)}ci-{state}"
@@ -1422,9 +1426,16 @@ def nodes(defn):
 
 
 
+def ci_block(ci):
+    """An environment's `ci` as a mapping: `ci: none` (the environment has no CI, #1626) is `{"none": True}`."""
+    return {"none": True} if ci == "none" else ci if isinstance(ci, dict) else {}
+
+
 def _compiled_ci(ci):
-    """The `ci` of a compiled environment: its non-empty `checks` and its `workflow`, else None."""
-    ci = ci or {}
+    """The `ci` of a compiled environment: its non-empty `checks` and its `workflow`, or `none`, else None."""
+    ci = ci_block(ci)
+    if ci.get("none"):
+        return {"none": True}
     out = {**({"checks": list(ci["checks"])} if ci.get("checks") else {}),
            **({"workflow": ci["workflow"]} if ci.get("workflow") else {})}
     return out or None

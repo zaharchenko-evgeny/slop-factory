@@ -181,6 +181,12 @@ def ci_checks_of(config, environ=os.environ):
     return list((env.get("ci") or {}).get("checks") or [])
 
 
+def ci_none_of(config, environ=os.environ):
+    """Whether the run's environment (FACTORY_ENV) declares `ci: none`: it has no CI (#1626)."""
+    env = ((config.get("environments") or {}).get(environ.get("FACTORY_ENV") or "") or {})
+    return bool((env.get("ci") or {}).get("none"))
+
+
 def ci_workflow_of(config, environ=os.environ):
     """`environments.<env>.ci.workflow` of the run's environment (FACTORY_ENV): the GitHub Actions workflow that is
     the CI, else None."""
@@ -210,7 +216,7 @@ def workflow_checks(run, repository, sha, workflow):
              "at": j.get("completed_at"), "name": j.get("name"), "workflow": workflow} for j in jobs]
 
 
-def head_checks(run, repository, sha, names=None, branch=BASE_BRANCH, workflow=None):
+def head_checks(run, repository, sha, names=None, branch=BASE_BRANCH, workflow=None, none=False):
     """[{conclusion, at}] of the project's CI at `sha`: GitHub's latest check run per name and commit status per
     context, conclusion None while one runs. The project's own checks count, whatever their workflow or app (#1207).
     Check runs of the factory's own workflows are not CI: a workflow_run wake of one runs at the PR head too.
@@ -220,6 +226,8 @@ def head_checks(run, repository, sha, names=None, branch=BASE_BRANCH, workflow=N
     workflow's Actions runs instead. Else, with `names`, a named check with no readable result stays pending, so it
     never reads green; without `names` a check-runs 403 raises. A commit-status 403 never raises: without `names`,
     when nothing else shows a result, the CI reads `unknown`."""
+    if none:  # `ci: none` (#1626): the environment has no CI; read nothing, the fact is `none`
+        return []
     counted = ci_names(run, repository, names, branch)
 
     def readable(read, empty, allowed):
@@ -299,8 +307,9 @@ class GitHubCodeHost:
 
     live_pr_ticket = True  # a PR's ticket comes from a live lookup, never from its branch name or title
 
-    def __init__(self, repo, run=gh, ticket_repos=None, ci_checks=(), ci_workflow=None):
+    def __init__(self, repo, run=gh, ticket_repos=None, ci_checks=(), ci_workflow=None, ci_none=False):
         self.repo, self.run, self.ci_checks, self.ci_workflow = repo, run, list(ci_checks), ci_workflow
+        self.ci_none = ci_none
         self.ticket_repos = list(ticket_repos or [])  # ADR-0024: the repositories that hold tickets, the tracker first
 
     @classmethod
@@ -309,7 +318,7 @@ class GitHubCodeHost:
         tickets = tracker_repositories(c["tracker"])
         return cls((c.get("code_host") or {}).get("repository") or c["tracker"].get("repository") or tickets[0],
                    ProjectWriteRun(run, project_repositories(c), tokens=repository_tokens(c), checkouts=checked_out(c)), tickets,
-                   ci_checks_of(c), ci_workflow_of(c))
+                   ci_checks_of(c), ci_workflow_of(c), ci_none_of(c))
 
     @staticmethod
     def gate_tracker(c, tickets, run=gh):
@@ -355,7 +364,7 @@ class GitHubCodeHost:
 
     def head_checks(self, repository, sha):
         """[{conclusion, at}] of the CI at `sha` (`head_checks`)."""
-        return head_checks(self.run, repository, sha, self.ci_checks, workflow=self.ci_workflow)
+        return head_checks(self.run, repository, sha, self.ci_checks, workflow=self.ci_workflow, none=self.ci_none)
 
     def label_added_at(self, repository, number, label):
         """When `label` was last added to PR `number`, else None."""
@@ -733,7 +742,7 @@ class GitHubGateTracker(DescriptorPort):
             self.state_kinds = tuple(getattr(tickets, "state_kinds", self.state_kinds))
             self.command_kinds = (*getattr(tickets, "command_kinds", ("label",)), "pr_label")
             self.effects = (*type(self).effects, *getattr(tickets, "effects", ()))  # a later (kind, target) wins
-        self.ci_checks, self.ci_workflow = [], None
+        self.ci_checks, self.ci_workflow, self.ci_none = [], None, False
         self.risk_labels, self.fix_cap = risk_labels or {"low": "risk:low", "high": "risk:high"}, fix_cap
 
     @classmethod
@@ -783,7 +792,7 @@ class GitHubGateTracker(DescriptorPort):
 
     def _with_ci(self, c):
         """`environments.<env>.ci.checks` of the run's environment: the names that count as CI."""
-        self.ci_checks, self.ci_workflow = ci_checks_of(c), ci_workflow_of(c)
+        self.ci_checks, self.ci_workflow, self.ci_none = ci_checks_of(c), ci_workflow_of(c), ci_none_of(c)
         return self
 
     def _with_writable(self, c):
@@ -822,7 +831,7 @@ class GitHubGateTracker(DescriptorPort):
 
     def main_green(self):
         """CI at the current main head is green (`head_ci` of `head_checks`)."""
-        return head_ci(head_checks(self.run, self.repo, self._api("commits/HEAD")["sha"], self.ci_checks, workflow=self.ci_workflow))[0] == "green"  # the default branch
+        return head_ci(head_checks(self.run, self.repo, self._api("commits/HEAD")["sha"], self.ci_checks, workflow=self.ci_workflow, none=self.ci_none))[0] == "green"  # the default branch
 
     def sweep_tickets(self, stages, open_only=False, now=None):
         """Issue numbers whose stage label is one of `stages`: the open ones and, unless `open_only`, those closed in the
@@ -953,7 +962,7 @@ class GitHubGateTracker(DescriptorPort):
 
     def _ci(self, sha):
         """CI at `sha`: the project's check runs and commit statuses, as `ci-sync` reads them (`head_ci`)."""
-        return head_ci(head_checks(self.run, self.pr_repo, sha, self.ci_checks, workflow=self.ci_workflow))[0]
+        return head_ci(head_checks(self.run, self.pr_repo, sha, self.ci_checks, workflow=self.ci_workflow, none=self.ci_none))[0]
 
     def _workflow_runs(self, sha, timeout=None):
         out = self.run(["api", "--paginate", f"repos/{self.pr_repo}/actions/runs?head_sha={sha}&per_page=100",
