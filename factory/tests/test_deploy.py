@@ -2050,6 +2050,48 @@ class LabelPlanTest(unittest.TestCase):
             planned = deploy.label_plan(nodes.load(), conf, tickets=["JetBrains/jbeval"])
         self.assertLessEqual({"factory:triage", "risk:low", "risk:high"}, set(planned["JetBrains/jbeval"]))
 
+    def youtrack_projects(self):
+        """#1612: a YouTrack team whose project environments each write one other repository."""
+        before = cfg.team_root()
+        cfg.set_team(HERE / "fixtures/slop")
+        try:
+            conf, graph = copy.deepcopy(cfg.load()), copy.deepcopy(nodes.load())
+        finally:
+            cfg.set_team(before)
+        conf["tracker"]["adapter"] = "youtrack"
+        conf["tracker"].pop("repository", None)
+        conf["vcs"] = {"repository": "JetBrains/jbeval"}
+        names = {"harbor-infra": "JetBrains/harbor-infra", "corpus": "JetBrains/swe-tasks-corpus"}
+        conf["repositories"] = [*conf.get("repositories", []), {"name": "jbeval", "url": "https://github.com/JetBrains/jbeval"},
+                                *({"name": e, "url": f"https://github.com/{r}"} for e, r in names.items())]
+        graph["environments"] = {**(graph.get("environments") or {}), **{e: {"repository": e} for e in names}}
+        defn = {"factory": {"tracker": {"adapter": "youtrack"}, "environments": {
+            e: {"repositories": [{"repo": r, "write": True}, {"repo": "JetBrains/jbeval"}]} for e, r in names.items()}}}
+        return graph, conf, defn, names
+
+    def test_doctor_labels_reach_each_project_environment_repository(self):
+        graph, conf, defn, names = self.youtrack_projects()
+        with mock.patch.dict(os.environ, {"FACTORY_ENV": ""}):
+            planned = deploy.label_plan(graph, conf, defn=defn)
+        for repo in ["JetBrains/jbeval", *names.values()]:
+            self.assertLessEqual({"factory:triage", "risk:low", "risk:high"}, set(planned[repo]), repo)
+        have = {repo: {} for repo in planned}
+        have["JetBrains/harbor-infra"] = {"factory:triage": ("c2e0c6", ""), "risk:low": ("f9d0c4", "")}
+        changes = deploy.reconcile_labels(
+            {"label_plan": planned, "labels": [], "label_specs": {}, "owned_label_prefixes": ["factory:", "risk:"]},
+            run=fake_labels(have))
+        self.assertFalse([c for c in changes if c[0] == "remove" and c[1] == "JetBrains/harbor-infra"])
+
+    def test_label_plan_does_not_depend_on_the_run_environment(self):
+        graph, conf, defn, _ = self.youtrack_projects()
+        plans = []
+        for env in ({"FACTORY_ENV": ""}, {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"},
+                    {"FACTORY_ENV": "corpus", "FACTORY_ENV_REPOSITORY": "JetBrains/swe-tasks-corpus"}):
+            with mock.patch.dict(os.environ, env):
+                plans.append(deploy.label_plan(graph, conf, defn=defn))
+        self.assertEqual(plans[0], plans[1])
+        self.assertEqual(plans[0], plans[2])
+
     def test_reconcile_removes_labels_from_a_repository_no_longer_holding_tickets(self):
         plan = self.plan()
         have = {"factory:ready": ("c2e0c6", ""), "factory:hold": ("ededed", ""), "bug": ("ff0000", "")}

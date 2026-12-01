@@ -21,6 +21,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))
 import config as cfg  # noqa: E402
 cfg.set_team(HERE / "fixtures/v2")
+import definition  # noqa: E402
 import doctor  # noqa: E402
 import nodes  # noqa: E402
 from factory_plugins.github import probes as github_probes  # noqa: E402
@@ -159,6 +160,25 @@ class EnvRepositoryTest(unittest.TestCase):
 
     def test_unset_env_repository_keeps_the_code_host(self):
         self.assertEqual(self.repository({"FACTORY_ENV": "harbor-infra"}), "JetBrains/jbeval")
+
+    def test_a_given_environment_ignores_this_run_environment(self):
+        with mock.patch.dict(os.environ, {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"}):
+            self.assertEqual(doctor.ticket_repository(self.SETTINGS, "harbor-infra", self.DEFN), "JetBrains/jbeval")
+            self.assertEqual(doctor.ticket_repository(self.SETTINGS, "harbor-infra", self.DEFN, "JetBrains/harbor-infra"),
+                             "JetBrains/harbor-infra")
+
+    def test_main_probes_and_files_in_the_environment_repository(self):
+        seen = []
+        env = {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(doctor.nodes_mod, "load", lambda: {"environments": {"harbor-infra": {}}, "nodes": {}}), \
+                mock.patch.object(doctor.config, "load", lambda: self.SETTINGS), \
+                mock.patch.object(definition, "present", lambda root: True), \
+                mock.patch.object(definition, "load", lambda root: self.DEFN), \
+                mock.patch.object(doctor, "run_probes", lambda repo, *a, **k: seen.append(("probes", repo)) or []), \
+                mock.patch.object(doctor, "health_issue", lambda repo, *a, **k: seen.append(("health", repo))):
+            doctor.main([], run=lambda a: "")
+        self.assertEqual(seen, [("probes", "JetBrains/harbor-infra"), ("health", "JetBrains/harbor-infra")])
 
 
 class ProjectWriteProbeTest(unittest.TestCase):

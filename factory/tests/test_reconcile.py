@@ -839,6 +839,19 @@ class ReportEndFailedTest(unittest.TestCase):
         self.assertEqual([r["probe"] for r in got], ["end:review-low", "end:fix"])
         self.assertIn("#1, #2", got[0]["detail"])
 
+    def test_a_project_environment_files_in_its_own_repository(self):  # #1612
+        import doctor
+        defn = {"factory": {"tracker": {"adapter": "youtrack"}, "environments": {"harbor-infra": {"repositories": [
+            {"repo": "JetBrains/harbor-infra", "write": True}, {"repo": "JetBrains/jbeval"}]}}}}
+        config = {"tracker": {"adapter": "youtrack"}, "code_host": {"repository": "JetBrains/jbeval"}}
+        got = []
+        env = {"FACTORY_ENV": "harbor-infra", "FACTORY_ENV_REPOSITORY": "JetBrains/harbor-infra"}
+        with mock.patch.dict("os.environ", env), mock.patch.object(definition, "present", lambda root: True), \
+                mock.patch.object(definition, "load", lambda root: defn), \
+                mock.patch.object(doctor, "file_tickets", lambda repo, rs, run, run_id: got.append(repo)):
+            reconcile.report_end_failed(config, [{"ticket": 1, "node": "fix", "why": "boom"}], run=lambda a: "")
+        self.assertEqual(got, ["JetBrains/harbor-infra"])
+
     def test_readable_note_keeps_the_engine_line_findable(self):
         body = reconcile.readable("**Stuck:** x", "y.", "reconcile: stage=ready head=abc stuck: z")
         self.assertTrue(reconcile.effects.has_tag(body, "reconcile:"))

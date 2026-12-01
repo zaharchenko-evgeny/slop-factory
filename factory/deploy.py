@@ -522,7 +522,34 @@ def attribute_labels(config: dict) -> list[str]:
     return sorted({*risks, vocab.lesson(), *(f"complexity:{c}" for c in ("small", "medium", "large"))})
 
 
-def label_plan(nodes: dict, config: dict, tickets=()) -> dict[str, list[str]]:
+def env_checkout(config: dict, env_def: dict) -> dict | None:
+    """The repository Air checks out for an environment of the node graph, and so its FACTORY_ENV_REPOSITORY (a copy
+    in another repository runs in that repository's variant instead): its `repository` (`team`: the team
+    repository), else the primary repository; None without either."""
+    primary = next((r for r in config.get("repositories") or [] if r.get("role") == "primary"), None)
+    repos = {r.get("name"): r for r in config.get("repositories") or []}
+    if primary:
+        repos["team"] = {"name": "team", "url": config.get("team_repository") or primary["url"]}
+    return repos.get(env_def.get("repository")) or primary
+
+
+def doctor_repositories(nodes: dict, config: dict, defn: dict | None) -> list[str]:
+    """Every repository the doctor files GitHub issues in, without this process's environment (#1612): per
+    environment, `doctor.ticket_repository` with each repository Air may check it out in (its `env_checkout`, and its
+    writable repositories for the copies in another repository), plus the fallback of a run with no environment."""
+    import doctor
+    out = [doctor.ticket_repository(config, "", defn)]
+    envs = {**dict.fromkeys((defn or {}).get("factory", {}).get("environments") or {}, {}),
+            **(nodes.get("environments") or {})}
+    for env, d in envs.items():
+        checkout = env_checkout(config, d or {})
+        owns = [*([definition.full_name(checkout["url"])] if checkout else []),
+                *(r["repo"] for r in (definition.repositories(defn, env) if defn else []) if r["write"])]
+        out += [doctor.ticket_repository(config, env, defn, own) for own in dict.fromkeys(owns)]
+    return list(dict.fromkeys(out))
+
+
+def label_plan(nodes: dict, config: dict, tickets=(), defn=None) -> dict[str, list[str]]:
     """{repository: [labels]} for a definition with `tracker.repositories` (ADR-0024). Every ticket repository (those,
     then `tickets`) gets the tracker schema's labels and the hold and review-trigger labels; the tracker (the first one)
     also gets the map label. A project repository that holds no tickets maps to `[]`, so `reconcile_labels` removes
@@ -530,11 +557,10 @@ def label_plan(nodes: dict, config: dict, tickets=()) -> dict[str, list[str]]:
     t = config.get("tracker") or {}
     tickets = list(dict.fromkeys([*github_homes(config), *tickets]))
     # The doctor files GitHub issues even when the factory's main tracker is not GitHub Issues.
-    doctor_repo = None
+    doctor_repos = []
     has_doctor_repository = t.get("repository") or config_mod.vcs(config).get("repository")
     if t.get("adapter") not in (None, "github-issues") and has_doctor_repository:
-        import doctor
-        doctor_repo = doctor.ticket_repository(config)
+        doctor_repos = doctor_repositories(nodes, config, team_definition() if defn is None else defn)
     common = sorted({*tracker_schema(nodes, config).labels,
                      *(x for x in (t.get("hold_label"), t.get("review_trigger")) if x)})
     yt, pr_side = youtrack_repositories(config), pr_side_labels(config)
@@ -542,11 +568,10 @@ def label_plan(nodes: dict, config: dict, tickets=()) -> dict[str, list[str]]:
            [*common, *([t["map_label"]] if i == 0 and t.get("map_label") else [])] for i, r in enumerate(tickets)}
     for r in config.get("repositories") or []:
         out.setdefault(repository(r)["fullName"], [])
-    if doctor_repo:
-        existing = next((r for r in out if r.lower() == doctor_repo.lower()), None)
-        risks = (t.get("risk_labels") or {"low": "risk:low", "high": "risk:high"}).values()
-        triage = (t.get("stages") or {}).get("triage") or vocab.stage("triage")
-        key = existing or doctor_repo
+    risks = (t.get("risk_labels") or {"low": "risk:low", "high": "risk:high"}).values()
+    triage = (t.get("stages") or {}).get("triage") or vocab.stage("triage")
+    for doctor_repo in doctor_repos:  # its tickets and its `write:label` probe need them, also in a YouTrack repository
+        key = next((r for r in out if r.lower() == doctor_repo.lower()), None) or doctor_repo
         out[key] = sorted({*out.get(key, []), triage, *risks})
     return {r: sorted(set(ls)) for r, ls in out.items()}
 
