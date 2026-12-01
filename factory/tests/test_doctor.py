@@ -76,7 +76,7 @@ class FakeGh:
             return json.dumps({"workflow_runs": getattr(self, "runs", [{"id": 7}])})
         if args[:2] == ["run", "view"]:
             return "log line"
-        if args[0] == "api" and args[-1].endswith("/commits/main"):
+        if args[0] == "api" and args[-1].startswith(f"repos/{REPO}/commits/") and args[-1].count("/") == 4:
             return json.dumps({"sha": "b" * 40, "parents": [{"sha": "a" * 40}]})
         if args[0] == "api" and "contents/" in args[-1]:
             path = args[-1].split("contents/", 1)[1]
@@ -449,6 +449,23 @@ class DoctorTest(unittest.TestCase):
         for env in ("engine", "knowledge", "team"):
             self.assertFalse({"pi", "claude", "codex"} & set(doctor.env_needs(env, nodes.load())[0]), env)
         self.assertIn("uv", doctor.env_needs("engine", nodes.load())[0])
+
+    def test_probes_use_the_declared_default_branch(self):
+        """#1617: a repository whose default branch is `master` is probed against `master`, not `main`."""
+        settings = {"repositories": [{"name": "r", "url": "https://github.com/O/R.git", "default_branch": "master"},
+                                     {"name": "x", "url": "https://github.com/o/x", "default_branch": "dev"}]}
+        self.assertEqual(github_probes.default_branch(settings, REPO), "master")
+        self.assertEqual(github_probes.default_branch({"repositories": [{"url": "https://github.com/o/r"}]}, REPO), "main")
+        self.assertEqual(github_probes.default_branch({}, REPO), "main")
+        gh = FakeGh()
+        got = {r["probe"]: r["result"] for r in github_probes.repo_probes(REPO, gh, "risk:low", base="master")}
+        self.assertNotIn("setup", got)
+        apis = [c[-1] for c in gh.calls if c[0] == "api"]
+        self.assertIn(f"repos/{REPO}/commits/master", apis)
+        self.assertIn(f"repos/{REPO}/rules/branches/master", apis)
+        create = next(c for c in gh.calls if c[:2] == ["pr", "create"])
+        self.assertEqual(create[create.index("--base") + 1], "master")
+        self.assertFalse([a for a in apis if a.endswith("/main")])
 
     def test_probe_objects_are_deleted(self):
         for deny in ((), ("blocked_by", "update-branch")):

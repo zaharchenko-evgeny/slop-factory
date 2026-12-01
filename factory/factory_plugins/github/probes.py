@@ -15,7 +15,7 @@ from factory_plugins.github import wake
 
 def probes(settings, env, run, *, repo, risk_label, run_id="doctor", environ=os.environ, **_):
     """Hook `doctor.probes`: the repository probes, the comment wake files and the project write token."""
-    results = repo_probes(repo, run, risk_label, run_id)
+    results = repo_probes(repo, run, risk_label, run_id, base=default_branch(settings, repo))
     from factory_plugins.github import heartbeat
     if heartbeat.applies(settings):
         results.append(heartbeat.doctor_probe(settings, run))
@@ -50,8 +50,17 @@ def run_log(api, run, repo):
     return run(["run", "view", str(runs[0]["id"]), "-R", repo, "--log"])[:50]
 
 
-def repo_probes(repo, run, risk_label, run_id="doctor"):
-    """Every write and read probe on `repo`. Probe objects are removed at the end, also when a probe fails."""
+def default_branch(settings, repo):
+    """The `default_branch` that factory.yaml declares for `repo` (owner/repo, any case), else `main` (#1617)."""
+    for r in settings.get("repositories") or []:
+        if "/".join((r.get("url") or "").rstrip("/").removesuffix(".git").split("/")[-2:]).lower() == repo.lower():
+            return r.get("default_branch") or "main"
+    return "main"
+
+
+def repo_probes(repo, run, risk_label, run_id="doctor", base="main"):
+    """Every write and read probe on `repo`, against its default branch `base`. Probe objects are removed at the end,
+    also when a probe fails."""
     api = lambda *a: run(["api", *a])  # noqa: E731
     note = lambda text: tagged(f"{text}\n\nFactory-Run: {run_id}")  # noqa: E731
     results, made = [], {"issues": [], "pr": None, "branch": None}
@@ -61,7 +70,7 @@ def repo_probes(repo, run, risk_label, run_id="doctor"):
             n = int(run(["issue", "create", "-R", repo, "--title", title, "--body", note("doctor probe, deleted at once.")]).strip().rsplit("/", 1)[-1])
             made["issues"].append(n)
             return n
-        head = json.loads(api(f"repos/{repo}/commits/main"))
+        head = json.loads(api(f"repos/{repo}/commits/{base}"))
         old = head["parents"][0]["sha"] if head.get("parents") else head["sha"]  # a branch behind main: update-branch has work
         branch = f"factory/doctor-probe-{uuid.uuid4().hex[:12]}"
         api("-X", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={old}")
@@ -69,7 +78,7 @@ def repo_probes(repo, run, risk_label, run_id="doctor"):
         issue, child = create_issue("Doctor probe"), create_issue("Doctor probe child")
         child_id = json.loads(api(f"repos/{repo}/issues/{child}"))["id"]
         api("-X", "PUT", f"repos/{repo}/contents/.factory-doctor-{issue}", "-f", "message=doctor probe", "-f", "content=eA==", "-f", f"branch={branch}")
-        made["pr"] = int(run(["pr", "create", "-R", repo, "--head", branch, "--base", "main", "--title", "Doctor probe", "--body", note("doctor probe, closed at once.")]).strip().rsplit("/", 1)[-1])
+        made["pr"] = int(run(["pr", "create", "-R", repo, "--head", branch, "--base", base, "--title", "Doctor probe", "--body", note("doctor probe, closed at once.")]).strip().rsplit("/", 1)[-1])
         pr = made["pr"]
         sha = head["sha"]
         probe(results, "write:label", lambda: run(["issue", "edit", str(issue), "-R", repo, "--add-label", risk_label]))
@@ -82,7 +91,7 @@ def repo_probes(repo, run, risk_label, run_id="doctor"):
         probe(results, "read:check-runs", lambda: api(f"repos/{repo}/commits/{sha}/check-runs"))
         probe(results, "read:commit-statuses", lambda: api(f"repos/{repo}/commits/{sha}/status"))
         missing_permission(results)
-        probe(results, "read:branch-rules", lambda: api(f"repos/{repo}/rules/branches/main"))
+        probe(results, "read:branch-rules", lambda: api(f"repos/{repo}/rules/branches/{base}"))
         probe(results, "read:timeline", lambda: api(f"repos/{repo}/issues/{issue}/timeline"))
     except Exception as e:
         results.append({"probe": "setup", "result": "denied", "detail": str(e)[:200]})
