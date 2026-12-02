@@ -28,6 +28,7 @@ Usage: factory [--team DIR] <subcommand> [args]; `uv run factory/gate.py ...` wo
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -46,6 +47,45 @@ config = deploy = gate = nodes = None
 PR_NODES = {"review", "join", "fix", "update", "finish", "reopen"}
 
 STATE = Path(".factory/begin.json")
+LOCAL_STATE = Path(".factory")
+
+
+def state_root():
+    """Where this run's state (`event/`, `spec/`, `handoff/`, `begin.json`) lives (#1648). In a Git worktree it is a
+    per-worktree directory outside the repository, so Air's post-run auto-commit never sees it; `FACTORY_STATE_DIR`
+    overrides it. Outside Git it stays `.factory/`."""
+    if os.environ.get("FACTORY_STATE_DIR"):
+        return Path(os.environ["FACTORY_STATE_DIR"])
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode != 0 or not top.stdout.strip():
+        return LOCAL_STATE
+    top = Path(top.stdout.strip()).resolve()
+    home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return home / "factory" / f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:10]}"
+
+
+def relocated(path, root):
+    """`path` (under `.factory/`) moved under `root`; unchanged when `root` is `.factory/` itself."""
+    path = Path(path)
+    return root / path.relative_to(LOCAL_STATE) if root != LOCAL_STATE and path.parts[:1] == (".factory",) else path
+
+
+def relocate_output(text, root):
+    """The gate's `check` JSON with `handoff_path` and `pr_create` pointing under `root` instead of `.factory/`."""
+    if root == LOCAL_STATE:
+        return text
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(doc, dict):
+        return text
+    swap = lambda v: v.replace(".factory/", f"{root}/") if isinstance(v, str) else v
+    if "handoff_path" in doc:
+        doc["handoff_path"] = swap(doc["handoff_path"])
+    if isinstance(doc.get("pr_create"), dict):
+        doc["pr_create"] = {k: swap(v) for k, v in doc["pr_create"].items()}
+    return json.dumps(doc) + "\n"
 
 
 def load_engine(factory_dir):
@@ -118,7 +158,7 @@ def begin(argv, team=None):
     except KeyError as e:
         print(json.dumps({"error": e.args[0]}))
         return 2
-    base = Path(".factory")
+    base = root = state_root()
     (base / "event").mkdir(parents=True, exist_ok=True)
     (base / "spec").mkdir(exist_ok=True)
     event, spec = base / "event" / f"{a.automation}.json", base / "spec" / f"{a.automation}.json"
@@ -140,13 +180,15 @@ def begin(argv, team=None):
     with contextlib.redirect_stdout(out):
         code = run_gate(engine, ["check", "--node", state["node"], "--event", state["event"], *gate_args(state)],
                         str(config.team_root()))
-    print(out.getvalue(), end="")
+    print(relocate_output(out.getvalue(), root) if code == 0 else out.getvalue(), end="")
     if code == 0 and not a.check_only:
         checked = json.loads(out.getvalue())
-        state["handoff_path"] = checked["handoff_path"]
+        state["handoff_path"] = str(relocated(checked["handoff_path"], root))
         state["ticket"] = checked.get("ticket")  # for the `end failed` comment (#997)
         state["head"] = ((checked.get("context") or {}).get("head") or "")[:12]
-        STATE.write_text(json.dumps(state))
+        begin_file = relocated(STATE, root)
+        begin_file.parent.mkdir(parents=True, exist_ok=True)
+        begin_file.write_text(json.dumps(state))
     return code
 
 
@@ -350,10 +392,11 @@ def end(argv, team=None):
         a = end_parser().parse_args(argv)
     except SystemExit:
         return 2
-    if not STATE.exists():
+    begin_file = relocated(STATE, state_root())
+    if not begin_file.exists():
         print(json.dumps({"error": "end needs a prior `factory begin`"}))
         return 2
-    state = json.loads(STATE.read_text())
+    state = json.loads(begin_file.read_text())
     load_engine(Path(state["engine"]) / "factory" if state["engine"] else HERE)
     handoff = Path(state["handoff_path"])
     try:
