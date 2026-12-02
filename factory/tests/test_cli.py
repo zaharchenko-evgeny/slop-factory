@@ -118,6 +118,34 @@ class BeginEndTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads(Path("tickets.json").read_text())["7"]["stage"], "in-review")
 
+    def test_state_stays_outside_a_git_worktree(self):
+        """(#1648) In a Git checkout begin/end write no `.factory/`: the state lives in a per-worktree dir outside it."""
+        subprocess.run(["git", "init", "-q"], check=True)
+        state_home = tempfile.TemporaryDirectory()
+        self.addCleanup(state_home.cleanup)
+        tracker = self.tracker()
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": state_home.name}):
+            os.environ.pop("FACTORY_STATE_DIR", None)
+            code, out = self.run_cli("begin", "implement-medium", "event.json", *tracker)
+            self.assertEqual(code, 0, out)
+            handoff = json.loads(out)["handoff_path"]
+            self.assertTrue(handoff.startswith(state_home.name), handoff)
+            code, out = self.run_cli("end", "done-low")
+            self.assertEqual(code, 0, out)
+            self.assertTrue(Path(handoff).is_file())
+            self.assertFalse(Path(".factory").exists())
+            status = subprocess.run(["git", "status", "--porcelain", "--", ".factory"], capture_output=True, text=True)
+            self.assertEqual(status.stdout, "")
+            self.assertEqual(json.loads(Path("tickets.json").read_text())["7"]["stage"], "in-review")
+
+    def test_state_dir_override(self):
+        tracker = self.tracker()
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"FACTORY_STATE_DIR": d}):
+            code, out = self.run_cli("begin", "implement-medium", "event.json", *tracker)
+            self.assertEqual((code, json.loads(out)["handoff_path"]), (0, f"{d}/handoff/implement-medium.json"), out)
+            self.assertTrue((Path(d) / "begin.json").is_file())
+            self.assertEqual(self.run_cli("end", "done-low")[0], 0)
+
     def test_a_failing_apply_reports_the_error_on_the_ticket(self):
         tracker = self.tracker()
         code, out = self.run_cli("begin", "implement-medium", "event.json", *tracker)

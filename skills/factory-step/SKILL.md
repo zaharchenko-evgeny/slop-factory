@@ -26,7 +26,7 @@ command (`command -v factory`), never `uv run` or a path into the engine.
    branch and `outcomes`, the outcomes this step may report. Exit 10: do not
    act; report its `reason` and stop.
    When it prints `pr_create`, you open the pull request yourself: push the
-   branch, write its body with the `pr` skill to `.factory/pr-body.md`, and
+   branch, write its body with the `pr` skill to the `--body-file` path of that command (outside the repository), and
    run the `pr_create` command of the outcome you will report (with the
    subject in place of `<subject>`). `factory end` refuses that outcome
    while the branch has no PR.
