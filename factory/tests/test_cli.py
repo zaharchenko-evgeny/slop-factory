@@ -371,6 +371,29 @@ class BeginEndTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("malformed option", json.loads(out)["error"])
 
+    def test_end_refuses_escaped_newline_outside_code(self):
+        bs = "\\n"
+        bad = [f"Line 1{bs}{bs}Line 2", f"a{bs}b", f"`x` then{bs}more", f"```\n{bs}\n```\n{bs}after", f"`{bs}` and {bs}",
+               f"a ~~~ b{bs}c", f"a ``` b{bs}c", f"\\`x\\`{bs}", f"```\nx\n``` y\n```\n{bs}", f"`a\\` {bs} `b`", f"    ```\n{bs}",
+               f"`a\n\n{bs} b`", f"`a\n# h`\n{bs}", f"# `h\n{bs} `", f"`a\n\n`{bs}", f"x `a\n  \n{bs}`",
+               f"`a\nb\n===\n{bs} `", f"`a\nb\n---\n{bs} `", f"> `a\n{bs} `", f"`a\n> b\n{bs} `", f"- `a\n- b`{bs}",
+               f"1. `a\n2. b`{bs}", f"`a\n***\n{bs} `", f"`a\n```\nx\n```\n{bs} `", f"`a\n~~~\nx\n~~~\n{bs} `"]
+        good = ["Line 1\n\nLine 2", f"literal `{bs}` here", f"``a{bs}b`` ok", f"```\nprint('{bs}')\n```", "", f"~~~\n{bs}\n~~~",
+                f"  ```py\n{bs}\n  ```", f"````\n```\n{bs}\n````", f"`a\\` ok `{bs}`", f"`a\n{bs}\nb`", f"# h\n`{bs}`", f"`a\n\n`{bs}`",
+                f"> `a\n> {bs}`", f"- `a\n  {bs}`", f"`a\nb\n{bs} c`"]
+        self.tracker()
+        self.assertEqual(self.run_cli("begin", "implement-medium", "event.json", "--tracker", "memory:tickets.json")[0], 0)
+        for opt in ("--summary", "--reason", "--message", "--blocking"):
+            wrap = (lambda t: f"B1 f.py:1 x | case: y\n{t}") if opt == "--blocking" else (lambda t: t)
+            for text in bad:
+                code, out = self.run_cli("end", "done-low", opt, wrap(text))
+                self.assertEqual(code, 2, (opt, text, out))
+                self.assertIn(f"malformed option: {opt}", json.loads(out)["error"])
+            for text in good:
+                if not text and opt == "--blocking":
+                    continue
+                cli.handoff_of(cli.end_parser().parse_args(["done-low", opt, wrap(text)]))
+
     def test_end_lessons_reach_gate(self):
         tracker = self.tracker()
         self.assertEqual(self.run_cli("begin", "implement-medium", "event.json", *tracker)[0], 0)

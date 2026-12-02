@@ -166,6 +166,76 @@ def id_and(text, form):
     return parts[0], parts[1].strip()
 
 
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+TICKS = re.compile(r"`+")
+HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+RULE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
+QUOTE = re.compile(r"^ {0,3}>")
+
+
+def outside_code(text):
+    """`text` without fenced blocks (a fence starts a line, indented at most 3 spaces; the same character closes it
+    on a line of its own, at least as long) and inline code spans (a backtick run closed by a run of the same
+    length; a backslash-escaped backtick opens nothing). An unclosed fence runs to the end."""
+    prose, fence = [], None
+    for line in text.split("\n"):
+        if fence:
+            if re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                fence = None
+            continue
+        if m := FENCE.match(line):
+            if m[1][0] == "~" or "`" not in line[m.end():]:
+                fence = m[1]
+                prose.append("")  # a fence ends the paragraph before it and starts a new one after it
+                continue
+        prose.append(line)
+    # A code span never crosses a block boundary: a blank line, a heading (ATX, or a setext underline that ends
+    # its text), a thematic break, a list item, or a change between quoted and unquoted lines.
+    blocks, block, quoted = [], [], False
+    for line in prose:
+        is_quote = bool(QUOTE.match(line))
+        if not line.strip() or HEADING.match(line) or RULE.match(line) or SETEXT.match(line):
+            blocks += ["\n".join(block), line]
+            block = []
+        elif LIST_ITEM.match(line) or is_quote != quoted:
+            blocks.append("\n".join(block))
+            block = [line]
+        else:
+            block.append(line)
+        quoted = is_quote
+    blocks.append("\n".join(block))
+    return "\n".join(strip_spans(b) for b in blocks)
+
+
+def strip_spans(text):
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "\\" and text[i + 1:i + 2] == "`":
+            out.append(text[i:i + 2])
+            i += 2
+        elif m := TICKS.match(text, i):
+            close = next((c for c in TICKS.finditer(text, m.end()) if len(c[0]) == len(m[0])), None)
+            if close:
+                i = close.end()
+            else:
+                out.append(m[0])
+                i = m.end()
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def no_escaped_newline(name, text):
+    """Refuse a literal backslash-n outside code: a shell passes `\\n` inside double quotes unchanged (#1634)."""
+    if text and "\\n" in outside_code(text):
+        raise ValueError(f"--{name} holds a literal backslash-n; use real line breaks: "
+                         f"--{name} \"$(cat <<'EOF' ... EOF)\" (a `\\n` inside backticks or a fenced block is fine)")
+    return text
+
+
 def finding(text, severity):
     """`<id> <file> <finding> [| case: <repro>] [| unseen: <why an earlier round could not see it>]`; a blocking
     finding needs its case. `unseen` lets a re-review raise a new blocking finding on a file the fix did not change."""
@@ -221,6 +291,11 @@ def handoff_of(a):
     checks = [{"text": t, "result": "pass"} for t in a.passed] + [{"text": t, "result": "fail"} for t in a.failed]
     checks += [dict(zip(("text", "reason"), parted(t, " | ", "a not-run check's reason")), result="not-run")
                for t in a.not_run]
+    for name in ("reason", "summary", "reply", "text", "message", "verdict", "walkthrough"):
+        no_escaped_newline(name, getattr(a, name))
+    for name, items in (("blocking", a.blocking), ("minor", a.minor)):
+        for t in items:
+            no_escaped_newline(name, t)
     found = [finding(t, "blocking") for t in a.blocking] + [finding(t, "minor") for t in a.minor]
     for key, items in (("checks", checks), ("findings", found), ("slices", [slice_of(f) for f in a.slice]),
                        ("proposed_checks", a.propose_check), ("lessons", [lesson(t) for t in a.lesson])):
