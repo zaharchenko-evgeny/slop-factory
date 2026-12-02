@@ -36,7 +36,7 @@ if __name__ == "__main__":  # run as a script: `import gate` (a plugin's code) m
     sys.modules.setdefault("gate", sys.modules[__name__])
 import config as config_mod  # noqa: E402
 import nodes as nodes_mod  # noqa: E402
-from derive import clean_notes, review_at_head  # noqa: E402
+from derive import FROM, clean_notes, review_at_head  # noqa: E402
 import effects as effects_mod  # noqa: E402
 from gate_tracker import OnVcs, hosts_prs, overlay  # noqa: E402
 from gate_port import REF, MemorySystem, number_of, split_ticket, ticket_from_pr, ticket_from_ref  # noqa: E402
@@ -668,7 +668,6 @@ def plugin_registry():
 
 
 GUARD_KEYS = {"stage", "label", "pr", "ci", "review", "blockers", "children", "ticket"}  # and the plugins' guards
-FROM = re.compile(r"<!-- factory:from (\S+?)( reply)? -->")
 
 
 def fix_tier(facts, default="mid"):
