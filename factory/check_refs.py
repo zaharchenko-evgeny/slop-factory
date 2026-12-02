@@ -32,7 +32,7 @@ ALLOW = {
     # Illustrative names used by the superseded state chart and old design docs.
     "factory.descriptor.yaml",  # lives in the team repository, not in this checkout
     "factory.yaml", ".mcp.json", "setup.sh", "CLAUDE.md", "skills.txt", "startup.sh", "role.md", "docs/automations/",
-    ".factory/",
+    ".factory/", "event/", "spec/", "handoff/", "$XDG_STATE_HOME/factory", "~/.local/state/factory",
     "knowledge/<repo>/", ".factory/runs/<n>/report.md", "<dir>/SKILL.md", "deploy/", "secrets/",
     "policies", "summary.json", "conftest", "~/Downloads/factory.md", "cursor/plugins", "mattpocock/skills",
     "repos/{owner}/{repo}/issues/{n}/dependencies/blocked_by", "refs/factory/<n>/lease",
