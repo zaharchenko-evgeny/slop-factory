@@ -1017,7 +1017,10 @@ def apply(name, outcome, payload, tracker, nodes, focus=None, tier=None):
                               f"{', '.join(written)}."),  # #1527: name the effect that failed and why
                           "run_id": payload.get("run_id") or "gate:partial-outcome"}
                 try:
-                    tracker.apply(report)
+                    try:
+                        tracker.apply(report)
+                    except Exception:  # a ticket without a PR gets the report as a ticket comment
+                        tracker.apply({k: v for k, v in report.items() if k != "on"})
                 except Exception as report_error:
                     raise RuntimeError(f"{error}; partial outcome report also failed: {report_error}") from error
             raise
