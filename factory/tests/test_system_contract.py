@@ -283,6 +283,15 @@ class ContractYouTrack:
             if method == "POST":
                 return {"idReadable": self._new(f"T-{900 + len(self.issues)}", body["summary"], body["description"])}
             return self._query(q.get("query", [""])[0])
+        if parts == ["commands"]:
+            verb, _, other = body["query"].rpartition(" ")
+            for ref in body["issues"]:
+                i = self.issues[ref["idReadable"]]
+                if verb == "subtask of":
+                    i["parent"] = other
+                elif verb == "depends on" and other not in i["depends"]:
+                    i["depends"].append(other)
+            return {}
         n, rest = parts[1], parts[2:]
         i = self.issues[n]
         if not rest:
@@ -311,13 +320,6 @@ class ContractYouTrack:
             else:
                 self._log(n, "TagsCategory", removed=[{"name": t} for t in i["tags"] if self.tags[t] == rest[1]])
                 i["tags"] = [t for t in i["tags"] if self.tags[t] != rest[1]]
-            return {}
-        if rest == ["execute"]:
-            verb, _, other = body["query"].rpartition(" ")
-            if verb == "subtask of":
-                i["parent"] = other
-            elif verb == "depends on" and other not in i["depends"]:
-                i["depends"].append(other)
             return {}
         raise AssertionError(path)
 
