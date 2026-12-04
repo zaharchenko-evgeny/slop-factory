@@ -218,6 +218,94 @@ class StoreTest(unittest.TestCase):
                                                               "value": {"name": "factory:ready"}}]})])
 
 
+class SplitLinksTest(unittest.TestCase):
+    """#1650: links go through `POST /api/commands`; a failed link is reported on the ticket; a retry reuses the child."""
+
+    class Tracker:
+        def __init__(self, existing=(), fail_on=None):
+            self.calls, self.comments, self.fail_on = [], [], fail_on
+            self.existing = list(existing)  # issues the searches find: {idReadable, summary, description, linked}
+            self.stored = {}
+
+        def __call__(self, method, path, body=None):
+            self.calls.append((method, path, body))
+            url = urlsplit(path)
+            if url.path == "/api/commands":
+                if self.fail_on and self.fail_on in body["query"]:
+                    raise RuntimeError("404 boom")
+                return {}
+            if url.path == "/api/tags":
+                return [{"id": "tag-1", "name": "triage"}] if method == "GET" else {}
+            if method == "GET" and url.path == "/api/issues":
+                q = unquote(parse_qs(url.query)["query"][0])
+                if q.startswith("subtask of:"):
+                    return [e for e in self.existing if e.get("linked")]
+                if q.startswith("{<!--"):
+                    return [e for e in self.existing if "factory:child" in e.get("description", "")]
+                return []
+            if method == "POST" and url.path == "/api/issues":
+                return {"idReadable": f"T-{10 + len(self.stored)}"}
+            if url.path.endswith("/comments"):
+                self.comments.append(body["text"])
+                return {}
+            if method == "GET":
+                return {"links": [], "customFields": [], "tags": []}
+            return {}
+
+    def store(self, **kw):
+        t = self.Tracker(**kw)
+        s = yt.YouTrackTicketStore(t, project="T")
+        s.set_stage = lambda *a: True
+        s.open_blockers_all = lambda n: []
+        return t, s
+
+    def commands(self, t):
+        return [b for m, p, b in t.calls if p == "/api/commands"]
+
+    def test_links_post_to_commands_never_execute(self):
+        t, s = self.store()
+        s.create_children("T-1", [{"title": "a"}, {"title": "b", "after": [1]}], "factory:ready")
+        self.assertEqual(self.commands(t), [
+            {"query": "subtask of T-1", "issues": [{"idReadable": "T-10"}]},
+            {"query": "depends on T-10", "issues": [{"idReadable": "T-1"}]},
+            {"query": "subtask of T-1", "issues": [{"idReadable": "T-10"}]},
+            {"query": "depends on T-10", "issues": [{"idReadable": "T-10"}]},
+            {"query": "depends on T-10", "issues": [{"idReadable": "T-1"}]}])
+        self.assertFalse([p for m, p, b in t.calls if "execute" in p])
+
+    def test_park_links_through_commands(self):
+        t, s = self.store()
+        s.park("T-1", "lint", "triage")
+        self.assertEqual(self.commands(t)[-1]["query"], "depends on T-10")
+        self.assertEqual(self.commands(t)[-1]["issues"], [{"idReadable": "T-1"}])
+
+    def test_failed_link_comments_on_the_ticket_and_raises(self):
+        t, s = self.store(fail_on="subtask of")
+        with self.assertRaises(RuntimeError):
+            s.create_children("T-1", [{"title": "a"}, {"title": "b"}], "factory:ready")
+        self.assertEqual(len(t.comments), 1)
+        for word in ("T-10", "subtask of T-1", "404 boom"):
+            self.assertIn(word, t.comments[0])
+        self.assertEqual(len(self.commands(t)), 1)  # the second child was never made
+
+    def test_retry_reuses_an_unlinked_child_and_links_it(self):
+        mark = yt.CHILD_MARK.format(n="T-1")
+        cases = {"unlinked": dict(linked=False), "linked": dict(linked=True)}
+        for name, kw in cases.items():
+            with self.subTest(name):
+                t, s = self.store(existing=[{"idReadable": "T-7", "summary": "a", "description": f"x\n\n{mark}", **kw}])
+                s.create_children("T-1", [{"title": "a"}], "factory:ready")
+                self.assertFalse([1 for m, p, b in t.calls if m == "POST" and p.startswith("/api/issues?")])  # no new child
+                subtasks = [b for b in self.commands(t) if b["query"].startswith("subtask of")]
+                self.assertEqual(subtasks, [] if kw["linked"] else [{"query": "subtask of T-1", "issues": [{"idReadable": "T-7"}]}])
+
+    def test_a_child_marked_for_another_parent_is_not_reused(self):
+        other = yt.CHILD_MARK.format(n="T-2")
+        t, s = self.store(existing=[{"idReadable": "T-7", "summary": "a", "description": other, "linked": False}])
+        s.create_children("T-1", [{"title": "a"}], "factory:ready")
+        self.assertEqual(self.commands(t)[0]["issues"], [{"idReadable": "T-10"}])
+
+
 class StateFieldTest(unittest.TestCase):
     """#1260: the stage is mirrored into State, a person's State can stop the work, an outcome fills Effort."""
     MIRROR = {"in-dev": "In progress", "in-review": "Reviewing", "blocked": "Wait for reply"}
