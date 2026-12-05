@@ -295,6 +295,27 @@ class GateTest(unittest.TestCase):
         self.assertIn("stopped at unlabel (unlabel failed)", comments[0])  # #1527
         self.assertEqual((tr.report["on"], tr.report["run_id"]), ("pr", "run-1"))
 
+    def test_partial_outcome_report_falls_back_to_a_ticket_comment_without_a_pr(self):
+        """#1650: a ticket with no PR gets the partial report as a ticket comment, and the original error is raised."""
+        graph = {"nodes": {"review": {"when": {}, "outcomes": {"changes": {"effects": [
+            {"review": "request-changes-at-head"}, {"unlabel": "factory:review-x", "on": "pr"}]}}}}}
+
+        class NoPr(MemorySystem):
+            def apply(self, effect):
+                if effect["kind"] == "unlabel":
+                    raise RuntimeError("unlabel failed")
+                if effect["kind"] == "comment" and effect.get("on") == "pr":
+                    raise RuntimeError("comment: no PR for ticket 7")
+                if effect["kind"] == "comment":
+                    self.report = effect
+                return super().apply(effect)
+
+        tr = NoPr({"7": {"stage": "in-review", "head": "abc"}})
+        with self.assertRaisesRegex(RuntimeError, "unlabel failed"):
+            gate.apply("review", "changes", {"ticket": "7", "focus": "x", "round": 1}, tr, graph)
+        self.assertNotIn("on", tr.report)
+        self.assertIn("stopped at unlabel", tr.report["value"])
+
     def test_field_effect_skipped_on_github_ticket(self):
         graph = {"nodes": {"intake": {"when": {}, "outcomes": {"ready": {"effects": [
             {"label": "risk:high"}, {"stage": "ready"},
