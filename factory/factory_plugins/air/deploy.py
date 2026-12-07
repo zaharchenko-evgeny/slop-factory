@@ -583,39 +583,56 @@ def chain_after(trigger: dict):
 
 
 def chain_ids(plan: dict, automations: list[dict]) -> dict:
-    """{node: automationId} of the live automations this plan owns: a chain trigger needs the id, not the node name."""
-    nodes_of = {p["name"]: (p.get("spec") or {}).get("node") for p in plan["automations"]}
-    return {nodes_of[x["name"]]: x["id"] for x in automations if nodes_of.get(x["name"])}
+    """{(node, copy suffix): automationId} of the live automations this plan owns. A node has one automation per copy
+    (repository, environment, project), so a chain edge resolves inside the receiver's **own** copy (#1693)."""
+    nodes = chain_nodes(plan)
+    return {(nodes[x["name"]], chain_suffix(x["name"], nodes[x["name"]])): x["id"]
+            for x in automations if x.get("id") and x["name"] in nodes}
 
 
-def chain_by_node(trigger: dict, id_to_node: dict) -> dict:
-    """A live chain trigger in the plan's shape: `filters.automation_id` back to `after: <node>`, so the diff compares
-    node names and an automation recreated with another id is no difference (#1693)."""
+def chain_nodes(plan: dict) -> dict:
+    """{automation name: node} of the plan: a chain trigger names a node, and the plan's name carries it."""
+    return {p["name"]: (p.get("spec") or {}).get("node") for p in plan["automations"]
+            if (p.get("spec") or {}).get("node")}
+
+
+def chain_suffix(name: str, node: str) -> str:
+    """The copy suffix of an automation name: `[F] implement-small slop-factory` for node `implement-small` is
+    ` slop-factory`, and empty for a single copy."""
+    at = name.find(node)
+    return name[at + len(node):] if at >= 0 else ""
+
+
+def chain_by_node(trigger: dict, id_to_copy: dict, suffix: str) -> dict:
+    """A live chain trigger in the plan's shape when it points at the **same copy**: `filters.automation_id` back to
+    `after: <node>`. Another copy or an unknown id stays as it is, and so shows up as a difference to repair."""
     if trigger.get("source") != "automation":
         return trigger
-    node = id_to_node.get((trigger.get("filters") or {}).get("automation_id"))
-    return {k: v for k, v in trigger.items() if k != "filters"} | {"filters": {}, **({"after": node} if node else {})}
+    identity = id_to_copy.get((trigger.get("filters") or {}).get("automation_id"))
+    if identity is None or identity[1] != suffix:
+        return trigger
+    return {k: v for k, v in trigger.items() if k != "filters"} | {"filters": {}, "after": identity[0]}
 
 
-def chain_resolved(trigger: dict, ids: dict):
-    """`trigger` with `after` turned into `filters.automation_id`; None while that node has no automation id yet."""
+def chain_resolved(trigger: dict, ids: dict, suffix: str):
+    """`trigger` with `after` turned into `filters.automation_id` of the same copy; None while that id is unknown."""
     node = chain_after(trigger)
     if node is None:
         return trigger
-    if node not in ids:
+    if (node, suffix) not in ids:
         return None
-    return {k: v for k, v in trigger.items() if k != "after"} | {"filters": {"automation_id": ids[node]}}
+    return {k: v for k, v in trigger.items() if k != "after"} | {"filters": {"automation_id": ids[(node, suffix)]}}
 
 
-def with_resolved_chains(p: dict, ids: dict):
-    """`p` with every chain trigger pointed at its source's id. Returns `(payload, kept pairs, waiting pairs)`: a pair
-    is `(trigger, triggerVcs)`, and a waiting one names a node with no automation id yet (the second pass)."""
+def with_resolved_chains(p: dict, ids: dict, suffix: str):
+    """`p` with every chain trigger pointed at its source's id in `suffix`'s copy. Returns `(payload, kept pairs,
+    waiting pairs)`: a pair is `(trigger, triggerVcs)`, and a waiting one names a node with no id yet (second pass)."""
     triggers = p.get("triggers") or []
     vcs = list(p.get("triggerVcs") or [])
     vcs += [{} for _ in range(len(triggers) - len(vcs))]
     kept, waiting = [], []
     for trigger, vcs_entry in zip(triggers, vcs):
-        resolved = chain_resolved(trigger, ids)
+        resolved = chain_resolved(trigger, ids, suffix)
         (kept if resolved is not None else waiting).append((resolved or trigger, vcs_entry))
     return {**p, "triggers": [t for t, _ in kept], "triggerVcs": [v for _, v in kept]}, kept, waiting
 
@@ -626,10 +643,11 @@ def diff(plan: dict, automations: list[dict], envs: list[dict], capped: bool = F
     `capped` (the automation list may be incomplete, #1338): a planned automation not found is `unknown`, not `create`,
     and nothing is deleted."""
     new_to_old = {new: old for old, new in (plan.get("renames") or {}).items()}
-    nodes_of = {p["name"]: (p.get("spec") or {}).get("node") for p in plan["automations"]}
-    id_to_node = {x.get("id"): nodes_of.get(x["name"]) for x in automations if nodes_of.get(x["name"])}
-    automations = [{**x, **({"triggers": [chain_by_node(t, id_to_node) for t in x["triggers"]]}
-                            if x.get("triggers") else {})}
+    nodes = chain_nodes(plan)
+    id_to_copy = {(x.get("id")): (nodes[x["name"]], chain_suffix(x["name"], nodes[x["name"]]))
+                  for x in automations if nodes.get(x["name"])}
+    automations = [{**x, **({"triggers": [chain_by_node(t, id_to_copy, chain_suffix(x["name"], nodes[x["name"]]))
+                                            for t in x["triggers"]]} if x.get("triggers") and x["name"] in nodes else {})}
                    for x in automations]
     env_ids = {e["name"]: e.get("id") for e in envs}
     # Air cannot move an environment to another repository: it is replaced, and its automations follow the new one.
@@ -778,26 +796,26 @@ def project_error(message: str, project_id: str | None) -> str | None:
 
 def apply_diff(changes: list[tuple], automations: Mcp, cloud: Mcp, repo_url="", *, backend=None,
                env_repositories=None, owned_env_ids=None, project_env_ids: dict | None = None,
-               ids: dict | None = None) -> None:
+               ids: dict | None = None, nodes: dict | None = None) -> None:
     """Environments before automations on create, update and replace, after them on delete. A replaced environment
     is created under its new repository; the old one is renamed `retired <name>` first (Air names are unique) and left
     for a person to delete in the Air UI, since the Air MCP has no environment delete.
     `env_repositories` ({environment name: planned repository URL}) picks the right one of two same-named environments.
     `owned_env_ids` (#1387, a project target): only these environment ids can be picked for an automation.
     `project_env_ids` ({name: id} of the project's environments, read through air-backend): the ids automations use.
-    `ids` ({node: automationId}): the chain triggers of a plan point at the automation of the node they wait for, and
-    the ids are known only here, after the automations exist (#1693)."""
+    `ids` ({(node, copy suffix): automationId}) and `nodes` ({automation name: node} of the plan): a chain trigger
+    points at the automation of the node it waits for **in its own copy**, and those ids are known only here, after
+    the automations exist (#1693)."""
     order = {"create": 0, "update": 0, "replace": 0, "delete": 1}
     env_repositories = env_repositories or {}
     env_ids, retired = None, []
-    ids = dict(ids or {})
-    ids.update({(c[3].get("spec") or {}).get("node"): c[4]["id"] for c in changes
-                if c[1] == "automation" and c[3] and c[4] and (c[3].get("spec") or {}).get("node")})
+    ids, nodes = dict(ids or {}), dict(nodes or {})
     chained = {}  # name -> (automation id, kept (trigger, triggerVcs) pairs, triggers whose source had no id yet)
     for action, kind, name, p, x, changed in sorted(changes, key=lambda c: (order[c[0]], (c[1] == "automation") == (c[0] != "delete"))):
         client, noun = (cloud, "environment") if kind == "environment" else (automations, "automation")
         additional = (p or {}).get("additionalRepositories") if kind == "automation" else None
-        node = (p.get("spec") or {}).get("node") if kind == "automation" and p else None
+        node = (((p or {}).get("spec") or {}).get("node") or nodes.get(name)) if kind == "automation" else None
+        suffix = chain_suffix(name, node) if node else ""
         if action == "replace":
             client.call("edit_environment", {"id": x["id"], "name": f"retired {x['name']}"})
             client.call("create_environment", create_environment_args(p, x))
@@ -823,7 +841,7 @@ def apply_diff(changes: list[tuple], automations: Mcp, cloud: Mcp, repo_url="", 
             p["allowedDomains"] = live + [d for d in p.pop("domains") or [] if d not in live]
         kept, waiting = [], []
         if kind == "automation" and action in ("create", "update") and p.get("triggers"):
-            p, kept, waiting = with_resolved_chains(p, ids)
+            p, kept, waiting = with_resolved_chains(p, ids, suffix)
         tool_action = ("edit" if kind == "environment" else "update") if action == "update" else action
         id_key = "automationId" if kind == "automation" else "id"
         automation_id = (x or {}).get("id")
@@ -839,7 +857,7 @@ def apply_diff(changes: list[tuple], automations: Mcp, cloud: Mcp, repo_url="", 
             if kind == "automation":
                 automation_id = result.get("automationId") or result.get("id")
                 if node:
-                    ids[node] = automation_id
+                    ids[(node, suffix)] = automation_id
             if additional is not None:
                 if backend is None:
                     raise RuntimeError("Air automation backend is required to set additionalRepositories")
@@ -854,8 +872,9 @@ def apply_diff(changes: list[tuple], automations: Mcp, cloud: Mcp, repo_url="", 
             chained[name] = (automation_id, kept, waiting)
     for name, (automation_id, kept, waiting) in chained.items():  # second pass: the sources created in this run
         resolved, dropped = [], []
+        suffix = chain_suffix(name, nodes.get(name) or name)
         for trigger, vcs_entry in waiting:
-            one = chain_resolved(trigger, ids)
+            one = chain_resolved(trigger, ids, suffix)
             (resolved if one is not None else dropped).append((one or trigger, vcs_entry))
         for trigger, _ in dropped:
             print(f"chain: {name} waits for {chain_after(trigger)}, which this plan does not deploy: dropped",
@@ -1048,7 +1067,7 @@ def deploy(mode: str, allow_delete: bool, plan: dict, automations: Mcp, cloud: M
             apply_diff(changes, automations, cloud, repo_urls, backend=backend, env_repositories=env_repositories,
                        owned_env_ids={x["id"] for x in state[1]} if project_id else None,
                        project_env_ids={x["name"]: x["id"] for x in state[1]} if env_backend else None,
-                       ids=chain_ids(plan, state[0]))
+                       ids=chain_ids(plan, state[0]), nodes=chain_nodes(plan))
         except RuntimeError as e:
             if reason := project_error(str(e), project_id):
                 print(f"error: {reason}", file=sys.stderr)

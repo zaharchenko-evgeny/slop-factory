@@ -2673,22 +2673,50 @@ class ChainApplyTest(unittest.TestCase):  # #1693: a chain trigger names a node,
         changed = [c for c in air.diff(plan_moved, other, []) if c[1] == "automation"]
         self.assertEqual([(c[0], c[2], c[5]) for c in changed], [("update", CHAIN_PREFIX + "review-low", ["triggers"])])
 
-    def test_chain_apply_resolves_ids_after_both_automations_exist(self):
-        """Two passes: the receiver is created first, and its chain trigger is pointed at the source once it exists."""
+    def test_chain_apply_never_sends_the_node_name(self):
+        """The plan's `after` is symbolic: what Air gets carries an automation id or nothing at all."""
         plan = chain_plan()
         a, c = self.Automations(), self.Cloud()
-        receiver = next(p for p in plan["automations"] if p["name"].endswith("review-low"))
-        source = next(p for p in plan["automations"] if p["name"].endswith("implement-small"))
-        changes = [("create", "automation", receiver["name"], receiver, None, []),
-                   ("create", "automation", source["name"], source, None, [])]
-        air.apply_diff(changes, a, c, "https://github.com/o/r")
+        air.apply_diff(air.diff(plan, [], []), a, c, "https://github.com/o/r", nodes=air.chain_nodes(plan))
+        sent = [t for tool, args in a.calls if tool in ("create_automation", "update_automation")
+                for t in args.get("triggers") or []]
+        self.assertTrue(sent)
+        self.assertEqual([t for t in sent if "after" in t], [])
+        self.assertTrue(all(t.get("filters") for t in sent if t.get("source") == "automation"), sent)
+
+    def test_chain_second_pass_resolves_a_receiver_created_first(self):
+        """Two passes: a receiver created before its source gets the chain trigger once the source exists."""
+        plan = chain_plan()
+        a, c = self.Automations(), self.Cloud()
+        changes = list(reversed(air.diff(plan, [], [])))
+        self.assertEqual([(x[0], x[2]) for x in changes],
+                         [("create", CHAIN_PREFIX + "review-low"), ("create", CHAIN_PREFIX + "implement-small")])
+        air.apply_diff(changes, a, c, "https://github.com/o/r", nodes=air.chain_nodes(plan))
         created = [args for tool, args in a.calls if tool == "create_automation"]
         self.assertEqual([t for args in created for t in args["triggers"]], [])  # the source has no id yet
         updated = [args for tool, args in a.calls if tool == "update_automation"]
         self.assertEqual(len(updated), 1, a.calls)
-        self.assertEqual(updated[0]["triggers"][0]["filters"], {"automation_id": "new-" + source["name"]})
-        self.assertNotIn("after", updated[0]["triggers"][0])  # the node name never reaches Air
+        self.assertEqual(updated[0]["triggers"][0]["filters"], {"automation_id": "new-" + CHAIN_PREFIX + "implement-small"})
         self.assertEqual(updated[0]["triggerVcs"], [{"outputBehaviour": "read-only"}])
+
+    def test_chain_resolves_inside_its_own_copy(self):
+        """A node has one automation per copy, so `review-low <copy>` waits for `implement-small <copy>` and never for
+        another repository's automation (review of #1700)."""
+        plan = chain_plan()
+        for p in plan["automations"]:  # two copies of each node, as the slop team has
+            p["name"] += " slop-factory"
+        plan["automations"] += [{**p, "name": p["name"].replace(" slop-factory", " slop-eval-factory")}
+                                for p in plan["automations"]]
+        live = [live_chain("s-slop", "implement-small slop-factory"), live_chain("r-slop", "review-low slop-factory", "s-slop"),
+                live_chain("s-team", "implement-small slop-eval-factory"),
+                live_chain("r-team", "review-low slop-eval-factory", "s-team")]
+        self.assertEqual(air.diff(plan, live, []), [])
+        # a trigger of the other copy's source is a difference: this copy's reviewer would never be woken
+        cross = [live_chain("s-slop", "implement-small slop-factory"), live_chain("r-slop", "review-low slop-factory", "s-team"),
+                 live_chain("s-team", "implement-small slop-eval-factory"),
+                 live_chain("r-team", "review-low slop-eval-factory", "s-team")]
+        changed = [(x[0], x[2]) for x in air.diff(plan, cross, [])]
+        self.assertEqual(changed, [("update", CHAIN_PREFIX + "review-low slop-factory")])
 
     def test_chain_prune_drops_a_source_the_plan_does_not_deploy(self):
         """A live chain trigger whose source left the plan is dropped, not left pointing at nothing."""

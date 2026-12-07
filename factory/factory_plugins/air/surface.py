@@ -37,10 +37,10 @@ class AirSurface:
         return diff(plan, *state)
 
     def apply(self, diff):
-        from factory_plugins.air.deploy import apply_diff, chain_ids, repository_urls
+        from factory_plugins.air.deploy import apply_diff, chain_ids, chain_nodes, repository_urls
         apply_diff(diff, self.automations, self.cloud, repository_urls(self.last), backend=self.backend,
                    env_repositories={e["name"]: e["repository"] for e in self.last["environments"]},
-                   ids=chain_ids(self.last, self.state[0]))
+                   ids=chain_ids(self.last, self.state[0]), nodes=chain_nodes(self.last))
 
     def outputs(self):
         return set(OUTPUTS)
