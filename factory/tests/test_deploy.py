@@ -3070,3 +3070,98 @@ class TriggerOrderTest(unittest.TestCase):
         a, b = {"eventType": "x", "filters": {"l": 1}}, {"eventType": "y"}
         self.assertTrue(air.same("triggers", [b, a], [a, b]))
         self.assertFalse(air.same("triggers", [a], [a, b]))
+
+
+class SurfaceTriggerAndValidateTest(unittest.TestCase):
+    """Slice 1: `Surface.trigger()`, serving-surface-only validation, `unsupported-trigger` and `unsupported-effect`."""
+
+    def test_air_surface_trigger_compiles_native_events(self):
+        from factory_plugins.air.surface import AirSurface
+        air_surf = AirSurface()
+        self.assertEqual(
+            air_surf.trigger({"source": "factory", "type": "after", "filters": {}, "node": "implement-small"}),
+            {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
+             "filters": {}, "after": "implement-small"})
+        self.assertEqual(
+            air_surf.trigger({"source": "schedule", "type": "cron", "filters": {}, "cron": "0 2 * * *", "timezone": "UTC"}),
+            {"triggerType": "SCHEDULED", "cronExpression": "0 2 * * *", "timezone": "UTC"})
+        self.assertEqual(
+            air_surf.trigger({"source": "webhook", "type": "webhook", "filters": {}, "name": "ci"}),
+            {"triggerType": "WEBHOOK"})
+        self.assertEqual(
+            air_surf.trigger({"source": "github", "type": "pull_request.synchronize", "filters": {"sender_type": "User"}}),
+            {"triggerType": "EVENT", "source": "github", "eventType": "pull_request.synchronize", "filters": {"sender_type": "User"}})
+        self.assertEqual(
+            air_surf.trigger({"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready"}}),
+            {"triggerType": "EVENT", "source": "youtrack", "eventType": "issueUpdated", "filters": {"tagAdded": "factory:ready"}})
+        self.assertIsNone(air_surf.trigger({"source": "unknown", "type": "ping", "filters": {}}))
+        self.assertIsNone(air_surf.trigger({"source": "factory", "type": "after", "filters": {"by": "human"}, "node": "a"}))
+
+    def test_unused_alternative_surface_does_not_block_validation(self):
+        graph = {"schedules": {"retro": {"cron": "0 2 * * *"}},
+                 "nodes": {
+                     "review": {"env": "engine", "role": "reviewer", "output": "read-only",
+                                "triggers": ["chain implement", "pull_request_review.submitted state=approved"],
+                                "outcomes": {"ok": {"effects": [{"review": "approve-at-head"}]}}},
+                     "retro": {"env": "team", "role": "retro", "output": "as-instructed",
+                               "triggers": ["schedule retro"], "outcomes": {"done": {}}}}}
+        base = {"targets": {"air": {"bot_login": "bot", "models": {}}},
+                "surfaces": {"local-sbx": {"type": "local"}}}
+        # Default serving surface is Air: unused local-sbx does NOT block validation
+        self.assertEqual(deploy.output_errors(graph, base), [])
+        self.assertEqual(deploy.output_errors(graph, {**base, "surface": "air"}), [])
+        # Selecting local-sbx checks Local: reports unsupported output AND unsupported triggers
+        local_errs = deploy.output_errors(graph, {**base, "surface": "local-sbx"})
+        self.assertTrue(any(e.startswith("unsupported-trigger: nodes.review env engine: chain implement on local:") for e in local_errs), local_errs)
+        self.assertTrue(any(e.startswith("unsupported-trigger: nodes.review env engine: pull_request_review.submitted state=approved on local:") for e in local_errs), local_errs)
+        self.assertTrue(any("unsupported-output: nodes.retro: output 'as-instructed'" in e for e in local_errs), local_errs)
+
+    def test_split_surfaces_check_each_node_against_its_serving_surface(self):
+        graph = {"schedules": {"retro": {"cron": "0 2 * * *"}},
+                 "nodes": {
+                     "retro": {"env": "team", "role": "retro", "output": "as-instructed",
+                               "triggers": ["schedule retro"], "outcomes": {"done": {}}},
+                     "implement": {"env": "engine", "role": "developer", "output": "create-pr",
+                                   "triggers": ["issues.labeled factory:implement"], "outcomes": {"done": {}}}}}
+        conf = {"surface": ["air", "laptop"],
+                "surfaces": {"air": {"type": "air", "nodes": ["retro"]},
+                             "laptop": {"type": "local", "nodes": ["implement"]}}}
+        self.assertEqual(deploy.output_errors(graph, conf), [])
+        # Move retro onto laptop -> rejected
+        bad = {**conf, "surfaces": {"air": {"type": "air", "nodes": ["implement"]},
+                                    "laptop": {"type": "local", "nodes": ["retro"]}}}
+        errs = deploy.output_errors(graph, bad)
+        self.assertTrue(any("unsupported-output: nodes.retro:" in e for e in errs), errs)
+
+    def test_unsupported_effect_diagnostics(self):
+        # 1. PR effect unsupported by Space vcs
+        space_graph = {"nodes": {"review": {"env": "ij", "role": "reviewer", "output": "read-only",
+                                            "triggers": ["issues.labeled factory:review"],
+                                            "outcomes": {"done": {"effects": [
+                                                {"review": "approve-at-head"},
+                                                {"comment": "reason", "on": "pr"},
+                                                {"request-reviewers": "changes"}]}}}}}
+        space_cfg = {"plugins": ["space"], "targets": {"air": {"bot_login": "bot", "models": {}}},
+                     "environments": {"ij": {"vcs": {"adapter": "space", "url": "https://s", "project": "IJ"}}}}
+        errs = deploy.output_errors(space_graph, space_cfg)
+        self.assertIn("unsupported-effect: nodes.review env ij: comment on pr: no handler", errs)
+        self.assertIn("unsupported-effect: nodes.review env ij: request-reviewers on pr: no handler", errs)
+        self.assertFalse(any("review on pr" in e for e in errs), errs)
+
+        # 2. Ticket effect unsupported by github-issues (no youtrack plugin enabled)
+        gh_graph = {"nodes": {"intake": {"env": "engine", "role": "router", "output": "read-only",
+                                         "triggers": ["issues.labeled factory:triage"],
+                                         "outcomes": {"sized": {"effects": [
+                                             {"field": {"name": "Effort", "from": "size_estimate"}}]}}}}}
+        gh_cfg = {"targets": {"air": {"bot_login": "bot", "models": {}}},
+                  "tracker": {"adapter": "github-issues"}}
+        errs = deploy.output_errors(gh_graph, gh_cfg)
+        self.assertIn("unsupported-effect: nodes.intake env engine: field on ticket: no handler", errs)
+
+        # 3. Feature plugin resolvers (notify / comments) satisfy effects when enabled, fail when off
+        notify_graph = {"nodes": {"alert": {"env": "engine", "role": "router", "output": "read-only",
+                                            "triggers": ["issues.labeled factory:blocked"],
+                                            "outcomes": {"done": {"effects": [{"notify": "owner"}]}}}}}
+        self.assertIn("unsupported-effect: nodes.alert env engine: notify on ticket: no handler",
+                      deploy.output_errors(notify_graph, gh_cfg))
+        self.assertEqual(deploy.output_errors(notify_graph, {**gh_cfg, "plugins": ["notify"]}), [])

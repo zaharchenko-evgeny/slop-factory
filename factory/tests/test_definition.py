@@ -1647,6 +1647,29 @@ class NodesLoadTest(unittest.TestCase):
         self.assertEqual(read["nodes"]["automerge"]["triggers"], ["pull_request.labeled factory:automerge"])
         self.assertEqual(read["nodes"]["automerge"]["when"], {"stage": "approved"})
 
+    def test_outcome_honours_explicit_from(self):
+        """D2: explicit outcome `from` (list or string) is honoured in `_outcome`, `nodes`, and `to_project`."""
+        all_stages = ["blocked", "done", "needs-answers", "ready", "triage"]
+        self.assertEqual(definition._outcome({"from": ["needs-answers"], "effects": [{"stage": "ready"}]}, set(), all_stages)["from"],
+                         ["needs-answers"])
+        self.assertEqual(definition._outcome({"from": "blocked", "effects": [{"stage": "triage"}]}, set(), all_stages)["from"],
+                         ["blocked"])
+        # Combined with `if.stage`: clean intersection of both stage constraints
+        merged = definition._outcome({"from": ["needs-answers", "done"], "if": {"stage": "!done"}}, set(), all_stages)
+        self.assertEqual(merged["from"], ["needs-answers"])
+        self.assertNotIn("if", merged)
+        # Round-trip through `nodes()` and `to_project()` keeps `from` and registers stages in `states`
+        defn = definition.load(FIXTURE)
+        defn["workflow"]["nodes"]["human"]["outcomes"]["answer"] = {"from": ["needs-answers"], "effects": [{"stage": "ready"}]}
+        defn["workflow"]["nodes"]["human"]["outcomes"]["unblock"] = {"from": "waiting-custom", "effects": [{"stage": "triage"}]}
+        compiled_nodes = definition.nodes(defn)
+        descriptor, wf = definition.to_project(defn)
+        self.assertEqual(compiled_nodes["nodes"]["human"]["outcomes"]["answer"]["from"], ["needs-answers"])
+        self.assertEqual(compiled_nodes["nodes"]["human"]["outcomes"]["unblock"]["from"], ["waiting-custom"])
+        self.assertEqual(wf["nodes"]["human"]["outcomes"]["answer"]["from"], ["needs-answers"])
+        self.assertEqual(wf["nodes"]["human"]["outcomes"]["unblock"]["from"], ["waiting-custom"])
+        self.assertIn("waiting-custom", descriptor["states"])
+
 
 if __name__ == "__main__":
     unittest.main()

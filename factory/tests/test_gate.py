@@ -427,6 +427,21 @@ class GateTest(unittest.TestCase):
         self.assertTrue(gate.guard_holds({"pr": "product-changed"}, {"product_changed": True}))
         self.assertFalse(gate.guard_holds({"pr": "product-changed"}, {"product_changed": False}))
 
+    def test_guard_pr_approved(self):
+        """D1: `pr: approved` holds when the PR is open and approved at its current head."""
+        approved = {"pr_state": "open", "head": "h2",
+                    "reviews": [{"agent": True, "commit_id": "h2", "verdict": "approve"}]}
+        self.assertTrue(gate.guard_holds({"pr": "approved"}, approved))
+        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "pr_state": "merged"}))
+        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "pr_state": "closed"}))
+        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "pr_state": "none"}))
+        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "reviews": []}))
+        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "reviews": [
+            {"agent": True, "commit_id": "h1", "verdict": "approve"}]}))
+        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "reviews": [
+            {"agent": True, "commit_id": "h2", "verdict": "approve"},
+            {"agent": True, "commit_id": "h2", "verdict": "changes"}]}))
+
     def test_guard_facts(self):
         f = {"attrs": ["risk:low"], "pr_state": "open", "behind": True, "conflict": False, "ci": "green",
              "head": "h2", "blockers_open": 0, "stage": "in-review",

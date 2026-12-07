@@ -652,7 +652,7 @@ class SurfacesTest(unittest.TestCase):
         self.assertEqual(surfaces.errors(cfg, {"nodes": {"review": {"role": "rev"}}}), [])
 
     def test_nodes_filter_limits_the_plan(self):
-        nodes = {"nodes": {n: {"role": "dev", "triggers": ["label ready"], "output": "read-only"} for n in ("implement", "review")}}
+        nodes = {"nodes": {n: {"role": "dev", "triggers": ["issues.labeled factory:ready"], "output": "read-only"} for n in ("implement", "review")}}
         cfg = {"surfaces": {"laptop": {"type": "local", "nodes": ["implement"]}}, "roles": {"dev": {}}}
         names = {e["node"] for e in local.plan_local(nodes, cfg, "laptop")}
         self.assertEqual(names, {"implement"})
@@ -1332,3 +1332,61 @@ class FixesAndStartStopTest(unittest.TestCase):
                 code = local.deploy([], run=m.run, which=m.which)
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("github_token_from_gh falls back to host `gh auth token`", out.getvalue())
+
+
+class LocalSurfaceTriggerTest(unittest.TestCase):
+    """Slice 1: `LocalSurface.trigger(native)` accepts only what `poll()` and `due_schedules()` implement."""
+
+    def setUp(self):
+        self.surface = local.LocalSurface()
+
+    def test_supported_poll_and_schedule_triggers(self):
+        cases = [
+            ({"source": "github", "type": "issues.labeled", "filters": {"label": "factory:ready"}},
+             {"triggerType": "EVENT", "source": "github", "eventType": "issues.labeled", "filters": {"label": "factory:ready"}}),
+            ({"source": "github", "type": "pull_request.labeled", "filters": {"label": "factory:review-low"}},
+             {"triggerType": "EVENT", "source": "github", "eventType": "pull_request.labeled", "filters": {"label": "factory:review-low"}}),
+            ({"source": "github", "type": "pull_request.merged", "filters": {}},
+             {"triggerType": "EVENT", "source": "github", "eventType": "pull_request.merged", "filters": {}}),
+            ({"source": "github", "type": "pull_request.synchronize", "filters": {}},
+             {"triggerType": "EVENT", "source": "github", "eventType": "pull_request.synchronize", "filters": {}}),
+            ({"source": "github", "type": "issues.closed", "filters": {}},
+             {"triggerType": "EVENT", "source": "github", "eventType": "issues.closed", "filters": {}}),
+            ({"source": "schedule", "type": "cron", "filters": {}, "name": "retro", "cron": "0 2 * * *", "timezone": "UTC"},
+             {"triggerType": "SCHEDULED", "name": "retro", "cronExpression": "0 2 * * *", "timezone": "UTC"}),
+        ]
+        for native, want in cases:
+            with self.subTest(native=native):
+                self.assertEqual(self.surface.trigger(native), want)
+
+    def test_unsupported_triggers_and_filters_return_none(self):
+        unsupported = [
+            {"source": "factory", "type": "after", "filters": {}, "node": "implement-small"},
+            {"source": "webhook", "type": "webhook", "filters": {}, "name": "hook"},
+            {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready"}},
+            {"source": "github", "type": "pull_request_review.submitted", "filters": {"review_state": "approved"}},
+            {"source": "github", "type": "issues.comment", "filters": {}},
+            {"source": "github", "type": "issue_comment.created", "filters": {}},
+            {"source": "github", "type": "workflow_run.failed", "filters": {"workflow_name": "ci"}},
+            {"source": "github", "type": "push", "filters": {"branch": "main"}},
+            {"source": "github", "type": "issues.labeled", "filters": {}},
+            {"source": "github", "type": "issues.labeled", "filters": {"label": "factory:ready", "sender_type": "User"}},
+            {"source": "github", "type": "pull_request.labeled", "filters": {"label": "factory:review-low", "pr_author": "bot"}},
+            {"source": "github", "type": "pull_request.synchronize", "filters": {"sender_type": "User"}},
+            {"source": "github", "type": "pull_request.synchronize", "filters": {"pr_author": "bot"}},
+            {"source": "github", "type": "issues.closed", "filters": {"label": "bug"}},
+            {"source": "schedule", "type": "cron", "filters": {}, "name": "r", "cron": "0 2 * * *", "timezone": "Europe/Berlin"},
+            {"source": "schedule", "type": "cron", "filters": {"by": "human"}, "name": "r", "cron": "0 2 * * *", "timezone": "UTC"},
+        ]
+        for native in unsupported:
+            with self.subTest(native=native):
+                self.assertIsNone(self.surface.trigger(native))
+
+    def test_plan_local_skips_chain_only_and_filtered_nodes(self):
+        graph = {"nodes": {
+            "chained": {"role": "reviewer", "env": "engine", "triggers": ["chain implement-small"], "output": "read-only"},
+            "filtered": {"role": "developer", "env": "engine", "triggers": ["pull_request.synchronize by=human"], "output": "push-to-source"},
+            "ok": {"role": "developer", "env": "engine", "triggers": ["issues.labeled factory:ready"], "output": "create-pr"},
+        }}
+        plan = local.plan_local(graph, {"roles": {"developer": {"tier": "mid"}, "reviewer": {"tier": "mid"}}})
+        self.assertEqual([p["node"] for p in plan], ["ok"])

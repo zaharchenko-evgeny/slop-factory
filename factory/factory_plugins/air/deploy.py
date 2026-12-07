@@ -35,6 +35,7 @@ import deploy as core  # noqa: E402
 import nodes as nodes_mod  # noqa: E402
 import plugins  # noqa: E402
 import scopes as scopes_mod  # noqa: E402
+from factory_plugins.air.surface import AirSurface  # noqa: E402
 
 
 def node_copies(defn: dict, name: str, n: dict, config: dict) -> list[dict]:
@@ -140,26 +141,25 @@ def plan_air(nodes: dict, config: dict) -> dict:
             scope = copy_["repo"] if copy_ and copy_["suffix"] and not adopted else None
             agent, _, model = air[tier].partition("/")
             trig = []
+            surface = AirSurface()
             spec = core.node_spec(name, n, config, tier, None, nodes)
             narrow = {k: v for hook in filter_hooks for k, v in hook(config, scope).items()} if scope else {}
             for t in n["triggers"]:
-                if str(t).startswith("schedule "):
-                    trig.append({"triggerType": "SCHEDULED", "cronExpression": scheds[str(t)[9:]]["cron"],
-                                 "timezone": "UTC"})
-                elif str(t).startswith("webhook "):
-                    trig.append({"triggerType": "WEBHOOK"})
-                elif str(t) != "manual":
+                if str(t) == "manual":
+                    continue
+                if not str(t).startswith(("schedule ", "webhook ")):
                     t = (copy_ or {}).get("event")(t) if (copy_ or {}).get("event") else t  # ADR-0027: the copy's tracker
                     if str(t).startswith("workflow_run ") and (copy_ or {}).get("ci"):
                         t = f"workflow_run {copy_['ci']}"  # #1259: the CI of the copy's own environment
-                    trig.append(core.trigger(t, None, bot if aname.startswith(core.BOT_FILTERED) else None, None,
-                                             scope["name"] if scope else None, repo_tags, bot))
-                    if project:
-                        trig[-1] = core.scope_filter(trig[-1], trackers[project])
-                    more = {**narrow.get(trig[-1].get("source"), {}),
-                            **(((copy_ or {}).get("filters") or {}).get(trig[-1].get("source")) or {})}
-                    if more:
-                        trig[-1] = {**trig[-1], "filters": {**trig[-1].get("filters", {}), **more}}
+                native = core.native_trigger(t, None, bot if aname.startswith(core.BOT_FILTERED) else None, None,
+                                             scope["name"] if scope else None, repo_tags, bot, schedules=scheds)
+                if project:
+                    native = core.scope_filter(native, trackers[project])
+                more = {**narrow.get(native.get("source"), {}),
+                        **(((copy_ or {}).get("filters") or {}).get(native.get("source")) or {})}
+                if more:
+                    native = {**native, "filters": {**native.get("filters", {}), **more}}
+                trig.append(surface.trigger(native))
             automation_repository = core.repository((copy_ or {}).get("repo")
                                                     or repos.get(envs_def[env]["repository"]) or primary)
             # A node with custom MCP servers runs in an environment of its own: setup writes `.mcp.json` per environment

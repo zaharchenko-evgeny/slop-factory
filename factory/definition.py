@@ -1149,6 +1149,8 @@ def _used_stages(w):
             used |= {e["stage"] for e in (oc or {}).get("effects") or [] if "stage" in e}
             st = ((oc or {}).get("if") or {}).get("stage")
             used |= set(st if isinstance(st, list) else [st] if st and not str(st).startswith("!") else [])
+            fr = (oc or {}).get("from")
+            used |= set(fr if isinstance(fr, list) else [fr] if fr else [])
     used |= {s for k in ("final", "waiting") for s in stages.get(k) or []}  # declared stages count too
     used.discard("none")
     return used
@@ -1367,12 +1369,9 @@ def _node(name, n, agents, role_of, prefix, schedules, envs, default_env, all_st
         oc = dict(oc or {})
         guard = dict(oc.pop("if", None) or {})
         res = {}
-        st = guard.pop("stage", None)
-        if st is not None:
-            if isinstance(st, str) and st.startswith("!"):
-                res["from"] = [s for s in all_stages if s != st[1:]]
-            else:
-                res["from"] = st if isinstance(st, list) else [st]
+        stages_from = _from_stages(guard.pop("stage", None), oc.get("from"), all_stages)
+        if stages_from is not None:
+            res["from"] = stages_from
         if "ci" in guard:
             ci = guard.pop("ci")
             res["ci"] = ci if isinstance(ci, list) else [ci]
@@ -1386,6 +1385,20 @@ def _node(name, n, agents, role_of, prefix, schedules, envs, default_env, all_st
         outcomes[o] = res
     out["outcomes"] = outcomes
     return out
+
+
+def _from_stages(st, explicit, all_stages):
+    """Normalized `from` stage list from `if.stage` and/or explicit `from` on an outcome; None when neither is set."""
+    from_guard = None
+    if st is not None:
+        from_guard = [s for s in all_stages if s != st[1:]] if isinstance(st, str) and st.startswith("!") \
+            else list(st) if isinstance(st, list) else [st]
+    from_explicit = None
+    if explicit is not None:
+        from_explicit = list(explicit) if isinstance(explicit, list) else [explicit]
+    if from_guard is not None and from_explicit is not None:
+        return [s for s in from_guard if s in from_explicit]
+    return from_guard if from_guard is not None else from_explicit
 
 
 # --- The shapes the gate reads, straight from the definition -------------------------------------
@@ -1435,10 +1448,9 @@ def _outcome(oc, on_pr, all_stages):
     oc = dict(oc or {})
     guard = dict(oc.pop("if", None) or {})
     out = {}
-    st = guard.pop("stage", None)
-    if st is not None:
-        out["from"] = [s for s in all_stages if s != st[1:]] if isinstance(st, str) and st.startswith("!") \
-            else st if isinstance(st, list) else [st]
+    stages_from = _from_stages(guard.pop("stage", None), oc.get("from"), all_stages)
+    if stages_from is not None:
+        out["from"] = stages_from
     if "ci" in guard:
         ci = guard.pop("ci")
         out["ci"] = ci if isinstance(ci, list) else [ci]
