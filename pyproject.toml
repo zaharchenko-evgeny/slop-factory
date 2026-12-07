@@ -26,15 +26,16 @@ facts = "factory_plugins.facts:PLUGIN"
 host = "factory_plugins.host:PLUGIN"
 docker = "factory_plugins.docker:PLUGIN"
 docker_sandbox = "factory_plugins.docker_sandbox:PLUGIN"
+jsonl = "factory_plugins.jsonl:PLUGIN"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["plugins", "contracts", "ports", "factory_plugins", "factory_plugins.comments", "factory_plugins.notify", "factory_plugins.notify_email", "factory_plugins.github", "factory_plugins.youtrack", "factory_plugins.space", "factory_plugins.air", "factory_plugins.local", "factory_plugins.host", "factory_plugins.docker", "factory_plugins.docker_sandbox", "factory_plugins.claude", "factory_plugins.codex", "factory_plugins.junie", "factory_plugins.pi", "factory_plugins.chart", "factory_plugins.facts", "ui", "factory_ui"]
+packages = ["plugins", "contracts", "ports", "factory_plugins", "factory_plugins.comments", "factory_plugins.notify", "factory_plugins.notify_email", "factory_plugins.github", "factory_plugins.youtrack", "factory_plugins.space", "factory_plugins.air", "factory_plugins.local", "factory_plugins.host", "factory_plugins.docker", "factory_plugins.docker_sandbox", "factory_plugins.claude", "factory_plugins.codex", "factory_plugins.junie", "factory_plugins.pi", "factory_plugins.chart", "factory_plugins.facts", "factory_plugins.jsonl", "ui", "factory_ui"]
 package-dir = { "" = "factory" }
-py-modules = ["cli", "config", "definition", "deploy", "derive", "doctor", "effects", "gate", "gate_port", "gate_tracker", "lease", "ledger", "nodes", "project", "reconcile", "repo_ref", "retro", "scopes", "surfaces", "tag", "team_setup", "vocab", "workflow"]
+py-modules = ["cli", "config", "definition", "deploy", "derive", "doctor", "effects", "gate", "gate_port", "gate_tracker", "lease", "ledger", "logs", "nodes", "project", "reconcile", "repo_ref", "retro", "scopes", "surfaces", "systems", "tag", "team_setup", "vocab", "workflow"]
 
 [tool.setuptools.package-data]
 ui = ["assets/*"]

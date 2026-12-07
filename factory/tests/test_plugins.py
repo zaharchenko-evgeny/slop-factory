@@ -122,10 +122,10 @@ class AliasesAndEventsTest(FakePlugins):
         self.assertEqual(plugins.implied_names("nothing"), {})
 
     def test_an_alias_and_a_log_sink_turn_a_plugin_on(self):
-        self.plugin("chatty", 'aliases={"tracker": ("chat",)}, provides={"log": {"jsonl": "fakeplug.chatty.impl:Sink"}, '
+        self.plugin("chatty", 'aliases={"tracker": ("chat",)}, provides={"log": {"chatlog": "fakeplug.chatty.impl:Sink"}, '
                               '"tracker-contract": {"chat": "fakeplug.chatty.impl:Contract"}}')
         self.assertEqual(plugins.implied_names("tracker")["chat"], "chatty")
-        self.assertEqual(plugins.implied_names("log"), {"air": "air", "jsonl": "chatty"})  # air provides its own sink
+        self.assertEqual(plugins.implied_names("log"), {"air": "air", "jsonl": "jsonl", "chatlog": "chatty"})
         self.assertNotIn("tracker-contract", plugins._implied_table())  # a contract is not a system a config names
         self.assertEqual(plugins.selected({"tracker": {"adapter": "chat"}}), ("chatty", "github"))
         self.assertIn("unknown-tracker: x: nope", plugins.impl_error({}, "tracker", "nope", "x"))
@@ -361,7 +361,7 @@ class LazinessTest(unittest.TestCase):
                 """)
         self.assertEqual(mods, ["factory_plugins",
                                 *(f"factory_plugins.{p}" for p in ("air", "chart", "claude", "codex", "comments", "docker", "docker_sandbox", "facts", "github", "github.events", "host",
-                                                                    "junie", "local", "notify", "notify_email", "pi", "space", "youtrack"))])
+                                                                    "jsonl", "junie", "local", "notify", "notify_email", "pi", "space", "youtrack"))])
 
     def test_notify_on_imports_its_code_only_when_called(self):
         with tempfile.TemporaryDirectory() as d:

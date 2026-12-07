@@ -62,7 +62,7 @@ def _use_error(config, name, use):
     for slot in SLOTS:
         if use in plugins.implied_names(slot) and not plugins.registry(config).is_on(plugins.implied_names(slot)[use]):
             return plugins.refusal(f"systems.{name}.use", use, plugins.implied_names(slot)[use])
-    if use in plugins.KNOWN and not plugins.registry(config).is_on(use):
+    if use in plugins.discovered() and not plugins.registry(config).is_on(use):
         return plugins.refusal(f"systems.{name}.use", use, use)
     return f"unknown-system: systems.{name}.use: {use}: no selected plugin provides one such system"
 
