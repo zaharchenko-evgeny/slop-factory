@@ -1189,6 +1189,19 @@ class ProjectPlanTest(unittest.TestCase):
                 self.assertEqual([{**t, "filters": {k: v for k, v in t["filters"].items() if k != "projectShortName"}}
                                   for t in got], [want])
 
+    def test_chain_trigger_renders_the_air_automation_event(self):
+        """ADR-0030: `after: <node>` is Air's `automation.finished` event on the receiver; the id is a deploy fact."""
+        self.assertEqual(deploy.trigger("chain review-low", None),
+                         {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
+                          "filters": {}, "after": "review-low"})
+
+    def test_chain_wake_is_an_edge_and_begins_with_the_pushed_branch(self):
+        waited, plain = {"triggers": ["chain implement-small"]}, {"triggers": [], "outcomes": {}}
+        self.assertTrue(deploy.wakes(plain, waited, "implement-small"))
+        self.assertFalse(deploy.wakes(plain, waited, "fix"))
+        self.assertEqual(deploy.begin_arg("review-low", waited),
+                         "--branch <the branch the run that woke this one pushed>")
+
     def test_trigger_text_filters_only_apply_to_github_events(self):
         self.assertEqual(deploy.trigger("pull_request.synchronize by=factory", None)["filters"], {"sender_type": "Bot"})
         self.assertEqual(deploy.trigger("pull_request.synchronize", None)["filters"], {})

@@ -793,6 +793,16 @@ def errors(defn):
             if isinstance(t, dict) and "webhook" in t and t["webhook"] not in hooks:
                 errs.append(f"unknown-webhook: {where}: {t['webhook']}")
         outcomes = n.get("outcomes") or {}
+        chained = [t["after"] for t in n.get("triggers") or [] if isinstance(t, dict) and "after" in t]
+        if chained:
+            # ADR-0030: a chained node is woken by the end of another node's run, once; a state or command trigger
+            # beside it would wake the same edge twice, and a node without `when` runs on every chain event.
+            for key, kind in (("label", "chain-with-label"), ("stage", "chain-with-stage")):
+                if any(isinstance(t, dict) and key in t for t in n.get("triggers") or []):
+                    errs.append(f"{kind}: {where}: a chained node wakes on `after`; drop the `{key}` triggers")
+            errs += [f"chain-unknown-node: {where}: {x}: no node of that name" for x in chained if x not in nodes]
+            if not n.get("when"):
+                errs.append(f"chain-needs-when: {where}: a chained node needs a `when`, or it runs on every chain event")
         if not outcomes:
             errs.append(f"no-outcome: {where}")
         routine = all_numberless(n.get("triggers"))
@@ -863,6 +873,7 @@ def errors(defn):
                 errs.append(f"render: {where}" + (f" in {e}" if len(node_envs) > 1 else "") + f": {err}")
     for check in registry.hook("definition.errors"):
         errs += check(defn)  # comments: a mentionable agent needs a role; notify: its config and effects
+    errs += chain_errors(w.get("nodes") or {})
     errs += [plugins.refusal("factory.yaml", k, owner) for k in f  # a block only a plugin reads (`notify:`)
              if (owner := plugins.owner(k, "config")) and not registry.is_on(owner)]
     errs += plugins.errors(f)
@@ -870,6 +881,37 @@ def errors(defn):
         errs += _repository_errors(defn)
     return errs + _mcp_errors(defn)
 
+
+def chain_errors(nodes):
+    """`chain-cycle-unbounded`: a loop of chain edges (`after`) needs a bounded guard on one of its nodes, or Air
+    keeps starting runs with nothing to stop it (ADR-0030; the bounded guard is `fix-rounds: below-cap|at-cap`)."""
+    edges = {name: [t["after"] for t in n.get("triggers") or []
+                    if isinstance(t, dict) and t.get("after") in nodes] for name, n in nodes.items()}
+    errs, done = [], set()
+
+    def bounded(cycle):
+        return any(k in BOUNDED_GUARDS for name in cycle for k in (nodes[name].get("when") or {}))
+
+    def visit(name, path, onpath):
+        if name in onpath:  # a back edge: the cycle is the path from the first visit of `name`
+            cycle = path[path.index(name):]
+            if not bounded(cycle):
+                errs.append(f"chain-cycle-unbounded: {', '.join(cycle)}: a loop of chain edges needs a bounded guard "
+                            f"({', '.join(BOUNDED_GUARDS)}) on one of its nodes")
+            return
+        if name in done:
+            return
+        onpath.add(name)
+        path.append(name)
+        for nxt in edges.get(name, []):
+            visit(nxt, path, onpath)
+        path.pop()
+        onpath.discard(name)
+        done.add(name)
+
+    for name in edges:
+        visit(name, [], set())
+    return errs
 
 def _plugin_key_errors(registry, where, outcome, guards, kinds, effects):
     """An outcome's guard facts, effect kinds, `on:` targets and name that a plugin owns while it is off
@@ -1002,6 +1044,11 @@ def trigger_errors(where, t):
         errs.append(f"unknown-event: {where}: ci: {value}: supported ci events: {', '.join(CI_EVENTS)}")
     if main == "push" and (not isinstance(value, str) or not value or " " in value):
         errs.append(f"bad-filter: {where}: push takes one branch name, got {value!r}")
+    if main == "after":
+        if not isinstance(value, str) or not value or " " in value:
+            errs.append(f"bad-filter: {where}: after takes one node name, got {value!r}")
+        if filters:
+            errs.append(f"bad-filter: {where}: after takes no filter, got {', '.join(sorted(filters))}")
     if main == "field":
         errs += _field_errors(where, value)
     if main in ("pr", "ticket") and (main, value) not in TRIGGER_WAKES:
@@ -1021,7 +1068,9 @@ def trigger_errors(where, t):
     return errs
 
 
-MAIN_KEYS = ("stage", "label", "schedule", "webhook", "ci", "pr", "ticket", "push", "field")
+MAIN_KEYS = ("stage", "label", "schedule", "webhook", "ci", "pr", "ticket", "push", "field", "after")
+# The guards that stop a loop by counting (gate.holds): a cycle of `after` edges needs one on one of its nodes.
+BOUNDED_GUARDS = ("fix-rounds",)
 FIELD_NAMES = ("State", "Assignee", "Priority", "Subsystem")  # `field: {name, value}` (YouTrack only); docs/air-events.md
 EFFECTS = ("stage", "label", "unlabel", "comment", "review", "merge", "update-branch", "create-issues",
            "request-reviewers", "park-behind-main-red", "assign", "unassign", "ready-for-review", "mirror-stage")  # and the plugins' effects
@@ -1236,6 +1285,8 @@ def _wake(t, name, prefix, schedules, env):
     if t == "manual":
         return "manual"
     k, v, filters = trigger_parts(t)
+    if k == "after":
+        return f"chain {v}"
     if k == "stage":
         return f"state {v}"
     if k == "label":
@@ -1339,6 +1390,8 @@ def _trigger(t, name, prefix, on_pr, schedules, env):
     if t == "manual":
         return "manual"
     k, v, filters = trigger_parts(t)
+    if k == "after":  # ADR-0030: a chain edge; `deploy.trigger` turns it into Air's `automation.finished` event
+        return f"chain {v}"
     if k == "stage":
         return f"issues.labeled {prefix}{v}"
     if k == "label":

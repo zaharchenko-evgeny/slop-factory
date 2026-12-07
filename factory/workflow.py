@@ -131,6 +131,10 @@ def validate(project, wf):
             verb, _, arg = wake.partition(" ")
             if wake in EVENTS or verb in ("run", "run-green", "push", "field"):
                 continue
+            if verb == "chain":  # ADR-0030: a node woken by the end of another node's run
+                if arg not in wf["nodes"]:
+                    errs.append(f"unknown-wake: {name}: {wake}")
+                continue
             if verb == "state":
                 state(f"{name}.wakes_on", arg)
                 covered.add(arg)

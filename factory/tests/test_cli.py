@@ -85,6 +85,23 @@ class BeginEndTest(unittest.TestCase):
         code, out = self.run_cli("begin", "implement-medium", "--issue", "7", "--tracker", "memory:tickets.json")
         self.assertEqual((code, json.loads(out)["ticket"]), (0, 7), out)
 
+    def test_begin_from_a_chained_branch(self):
+        """ADR-0030: a chained run gets the branch the previous run pushed, not an issue or PR number."""
+        self.tracker()
+        Path("event.json").unlink()
+        code, out = self.run_cli("begin", "implement-medium", "--branch", "ez/7-the-slug",
+                                 "--tracker", "memory:tickets.json")
+        self.assertEqual((code, json.loads(out)["ticket"]), (0, 7), out)
+        event = json.loads(Path(".factory/event/implement-medium.json").read_text())
+        self.assertEqual((event["eventType"], event["automation"]), ("automation.finished", {"branch": "ez/7-the-slug"}))
+
+    def test_begin_refuses_a_branch_without_a_ticket_number(self):
+        self.tracker()
+        Path("event.json").unlink()
+        code, out = self.run_cli("begin", "implement-medium", "--branch", "main", "--tracker", "memory:tickets.json")
+        self.assertEqual(code, 10, out)
+        self.assertIn("no ticket number in branch", out)
+
     def test_begin_takes_a_youtrack_ticket_id(self):  # #1319: a YouTrack gate owns only PROJECT-N
         self.tracker()
         Path("event.json").unlink()
