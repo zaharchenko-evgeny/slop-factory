@@ -2616,6 +2616,95 @@ class TicketArgTest(unittest.TestCase):  # #1317: a YouTrack gate owns only <pro
 PROJECT = "7c1f9a52-3b0e-4d57-9a34-5d2f1c8e6b10"
 
 
+CHAIN_PREFIX = "[Slop] "
+CHAIN_TRIGGER = {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
+                 "filters": {}, "after": "implement-small"}
+
+
+def chain_plan():
+    """A plan of two automations where `review-low` waits for the end of `implement-small`'s run (#1693)."""
+    source = {"name": CHAIN_PREFIX + "implement-small", "triggers": [], "triggerVcs": [], "spec": {"node": "implement-small"},
+              "environmentConfigId": "env1"}
+    receiver = {"name": CHAIN_PREFIX + "review-low", "triggers": [dict(CHAIN_TRIGGER)],
+                "triggerVcs": [{"outputBehaviour": "read-only"}], "spec": {"node": "review-low"},
+                "environmentConfigId": "env1"}
+    return {"prefix": CHAIN_PREFIX, "automations": [source, receiver], "environments": [], "renames": {}}
+
+
+def live_chain(automation_id, name, trigger_source=None):
+    trigger = {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
+               "filters": {"automation_id": trigger_source}} if trigger_source else []
+    return {"id": automation_id, "name": CHAIN_PREFIX + name, "triggers": [trigger] if trigger_source else [],
+            "triggerVcs": [{"outputBehaviour": "read-only"}] if trigger_source else [],
+            "environmentConfigId": "env1"}
+
+
+class ChainApplyTest(unittest.TestCase):  # #1693: a chain trigger names a node, and the id is resolved at apply
+    class Automations:
+        def __init__(self, ids=None, listed=None):
+            self.ids, self.listed, self.calls = ids or {}, listed or [], []
+
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            if tool == "list_automations":
+                return self.listed
+            if tool == "get_automation":
+                return {"automationId": args["automationId"], "triggers": []}
+            if tool == "create_automation":
+                return {"automationId": self.ids.get(args["name"], "new-" + args["name"])}
+            return {}
+
+    class Cloud:
+        def __init__(self):
+            self.calls = []
+
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            return [{"id": "env1", "name": "env1"}] if tool == "list_environments" else {}
+
+    def test_chain_diff_is_by_node(self):
+        """A source automation recreated with another id is no difference: the plan and the diff compare nodes."""
+        plan = chain_plan()
+        live = [live_chain("new-source", "implement-small"), live_chain("r1", "review-low", "new-source")]
+        self.assertEqual(air.diff(plan, live, []), [])
+        other = [live_chain("s2", "implement-small"), live_chain("r1", "review-low", "s2")]
+        plan_moved = chain_plan()
+        plan_moved["automations"][1]["triggers"] = [dict(CHAIN_TRIGGER, after="fix")]
+        changed = [c for c in air.diff(plan_moved, other, []) if c[1] == "automation"]
+        self.assertEqual([(c[0], c[2], c[5]) for c in changed], [("update", CHAIN_PREFIX + "review-low", ["triggers"])])
+
+    def test_chain_apply_resolves_ids_after_both_automations_exist(self):
+        """Two passes: the receiver is created first, and its chain trigger is pointed at the source once it exists."""
+        plan = chain_plan()
+        a, c = self.Automations(), self.Cloud()
+        receiver = next(p for p in plan["automations"] if p["name"].endswith("review-low"))
+        source = next(p for p in plan["automations"] if p["name"].endswith("implement-small"))
+        changes = [("create", "automation", receiver["name"], receiver, None, []),
+                   ("create", "automation", source["name"], source, None, [])]
+        air.apply_diff(changes, a, c, "https://github.com/o/r")
+        created = [args for tool, args in a.calls if tool == "create_automation"]
+        self.assertEqual([t for args in created for t in args["triggers"]], [])  # the source has no id yet
+        updated = [args for tool, args in a.calls if tool == "update_automation"]
+        self.assertEqual(len(updated), 1, a.calls)
+        self.assertEqual(updated[0]["triggers"][0]["filters"], {"automation_id": "new-" + source["name"]})
+        self.assertEqual(updated[0]["triggerVcs"], [{"outputBehaviour": "read-only"}])
+
+    def test_chain_prune_drops_a_source_the_plan_does_not_deploy(self):
+        """A live chain trigger whose source left the plan is dropped, not left pointing at nothing."""
+        plan = chain_plan()
+        plan["automations"][1]["triggers"] = [{"triggerType": "EVENT", "source": "github", "eventType": "issues.labeled",
+                                                "filters": {"label": "factory:review-low"}}]
+        plan["automations"][1]["triggerVcs"] = [{"outputBehaviour": "read-only"}]
+        live = [live_chain("s1", "implement-small"), live_chain("r1", "review-low", "gone-forever")]
+        changed = air.diff(plan, live, [])
+        self.assertEqual([(c[0], c[2]) for c in changed], [("update", CHAIN_PREFIX + "review-low")])
+        a, c = self.Automations(), self.Cloud()
+        air.apply_diff(changed, a, c, "https://github.com/o/r")
+        updated = [args for tool, args in a.calls if tool == "update_automation"]
+        self.assertEqual(len(updated), 1, a.calls)
+        self.assertEqual([t["eventType"] for t in updated[0]["triggers"]], ["issues.labeled"])
+
+
 class ProjectTargetTest(unittest.TestCase):  # #1387: automations owned by an Air project, not a person
     class Automations:
         def __init__(self, listed, error=None):
