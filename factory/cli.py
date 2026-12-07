@@ -134,16 +134,36 @@ def ticket_ref(text):
     raise argparse.ArgumentTypeError(f"not an issue number, owner/repo#N or PROJECT-N: {text!r}")
 
 
+def issue_of_branch(branch):
+    """The ticket number of a factory branch, matched against the team's `branch_pattern` (`ez/{ticket}-{slug}`), else
+    None (ADR-0030: the branch the previous run pushed is a chained run's only handle)."""
+    head, _, tail = (config.load().get("branch_pattern") or "{ticket}").partition("{ticket}")
+    separator = tail.partition("{")[0]
+    if not branch or not branch.startswith(head):
+        return None
+    rest = branch[len(head):]
+    if not separator:
+        return int(rest) if rest.isdigit() else None
+    digits, found, slug = rest.partition(separator)
+    return int(digits) if found and slug and digits.isdigit() else None
+
+
 def begin(argv, team=None):
     p = argparse.ArgumentParser(prog="factory begin")
     p.add_argument("automation")
     p.add_argument("payload", nargs="?")
     p.add_argument("--issue", type=ticket_ref)  # N, owner/repo#N, or a YouTrack id PROJECT-N (#1319)
     p.add_argument("--pr", type=int)
+    p.add_argument("--branch")  # ADR-0030: a chained run, woken with the branch the previous run pushed
     p.add_argument("--main", action="store_true")
     p.add_argument("--check-only", action="store_true")  # read-only pre-check: writes no `.factory/begin.json`
     p.add_argument("--tracker")  # tests: a memory tracker
     a = p.parse_args(argv)
+    if a.branch and not (a.issue or a.pr):
+        a.issue = issue_of_branch(a.branch)
+        if a.issue is None:
+            print(json.dumps({"error": f"no ticket number in branch {a.branch!r}"}))
+            return 10
     # ADR-0021: the installed `factory` is the engine's main, never the pull request's code: no main worktree.
     # Checked by files, before any engine module is imported.
     root = Path(team or os.environ.get("FACTORY_TEAM") or Path.home() / "factory-team")
@@ -164,11 +184,13 @@ def begin(argv, team=None):
     (base / "spec").mkdir(exist_ok=True)
     event, spec = base / "event" / f"{a.automation}.json", base / "spec" / f"{a.automation}.json"
     if a.issue or a.pr:  # a number is all the gate needs: it reads every fact from the tracker
-        name, _, action = str(nodes.load()["nodes"][compiled["node"]]["triggers"][0]).split(" ")[0].partition(".")
+        name, action = ("automation", "finished") if a.branch and not a.pr else \
+            str(nodes.load()["nodes"][compiled["node"]]["triggers"][0]).split(" ")[0].partition(".")[::2]
         number = {"pull_request" if a.pr else "issue": {"number": a.pr or a.issue}}
         # a copy's number is in its own repository (ADR-0024/0027): Air sets the copy's main as FACTORY_ENV_REPOSITORY
         node_repo = os.environ.get("FACTORY_NODE_REPO") or os.environ.get("FACTORY_ENV_REPOSITORY")
         text = json.dumps({"eventType": f"{name}.{action}", "action": action, **number,
+                           **({"automation": {"branch": a.branch}} if a.branch else {}),
                            **({"repository": {"full_name": node_repo}} if node_repo else {})})
     else:
         text = Path(a.payload).read_text() if a.payload else sys.stdin.read()

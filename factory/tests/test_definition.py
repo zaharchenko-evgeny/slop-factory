@@ -22,6 +22,7 @@ import config  # noqa: E402
 import definition  # noqa: E402
 import gate  # noqa: E402
 import scopes  # noqa: E402
+import workflow  # noqa: E402
 
 FIXTURE = ROOT / "tests/fixtures/v2"
 MAIN, OTHER = "zaharchenko-evgeny/slop-factory", "zaharchenko-evgeny/slop-eval-factory"
@@ -1060,6 +1061,64 @@ class DefinitionTest(unittest.TestCase):
                         self.assertTrue(any(e.startswith(w) for e in errs), (w, errs))
                 else:
                     self.assertEqual(errs, [])
+
+    def test_after_trigger_validation(self):
+        """ADR-0030: a chained node names the node it waits for, keeps a `when`, and carries no other wake."""
+        def chain(target="implement-small", extra=None, when=True):
+            def change(w):
+                w["nodes"]["review-low"].update(triggers=[{"after": target}] + (extra or []))
+                if not when:
+                    w["nodes"]["review-low"].pop("when", None)
+            return change
+        rows = [(chain(), []),
+                (chain("no-such-node"), ["chain-unknown-node"]),
+                (chain(extra=[{"label": "factory:review-low"}]), ["chain-with-label"]),
+                (chain(extra=[{"stage": "in-review"}]), ["chain-with-stage"]),
+                (chain(extra=[{"pr": "opened"}]), ["chain-with-other"]),
+                (chain(when=False), ["chain-needs-when"])]
+        for change, want in rows:
+            with self.subTest(want=want):
+                shutil.rmtree(self.root)
+                shutil.copytree(FIXTURE, self.root)
+                self.edit("workflow.yaml", change)
+                errs = [e for e in self.errors() if e.startswith("chain-")]
+                self.assertEqual([e.split(":")[0] for e in errs], want, errs)
+        # the compiled node carries the wake both surfaces read (`deploy.trigger` -> Air's automation.finished)
+        self.edit("workflow.yaml", chain())
+        self.assertEqual(definition.nodes(definition.load(self.root))["nodes"]["review-low"]["triggers"],
+                         ["chain implement-small"])
+        # and the state-machine checker accepts it, since the target is a node of the workflow
+        self.assertEqual(workflow.validate(*definition.to_project(definition.load(self.root))), [])
+
+    def test_chain_cycle_guard_must_be_inside_the_loop(self):
+        """A guard on a node outside a loop cannot stop it: `review-low <-> implement-small` stays unbounded however
+        guarded `fix` is (review of #1699)."""
+        def change(w):
+            w["nodes"]["review-low"].update(triggers=[{"after": "implement-small"}, {"after": "fix"}])
+            w["nodes"]["implement-small"].update(triggers=[{"after": "review-low"}])
+            w["nodes"]["fix"].update(triggers=[{"after": "implement-small"}])
+            w["nodes"]["fix"]["when"] = {"stage": "in-review", "fix-rounds": "below-cap"}
+        self.edit("workflow.yaml", change)
+        errs = [e for e in self.errors() if e.startswith("chain-cycle-unbounded")]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("implement-small, review-low", errs[0])
+
+    def test_chain_cycle_needs_a_bounded_guard(self):
+        """ADR-0030: a loop of `after` edges is allowed only with a counting guard, or Air never stops it."""
+        def cycle(guard):
+            def change(w):
+                w["nodes"]["review-low"].update(triggers=[{"after": "implement-small"}])
+                w["nodes"]["implement-small"].update(triggers=[{"after": "review-low"}])
+                if guard:
+                    w["nodes"]["implement-small"]["when"] = {"stage": "in-dev", "fix-rounds": "below-cap"}
+            return change
+        for guard, want in ((False, True), (True, False)):
+            with self.subTest(guard=guard):
+                shutil.rmtree(self.root)
+                shutil.copytree(FIXTURE, self.root)
+                self.edit("workflow.yaml", cycle(guard))
+                errs = [e for e in self.errors() if e.startswith("chain-cycle-unbounded")]
+                self.assertEqual(bool(errs), want, errs)
 
     def test_numberless_triggers_make_a_routine_and_do_not_mix(self):
         """#1438 B1: a push or CI-green node starts like a schedule, with no ticket or PR number."""

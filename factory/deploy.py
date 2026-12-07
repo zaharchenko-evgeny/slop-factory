@@ -93,8 +93,12 @@ def subject(name: str) -> str:
     return "pr" if name in PR_TRIGGERED_NODES else "ticket"
 
 
-def wakes(a: dict, b: dict) -> bool:
-    """True when an outcome effect of node `a` sets a stage in `b`'s `when.stage` or applies a label `b` triggers on."""
+def wakes(a: dict, b: dict, a_name: str | None = None) -> bool:
+    """True when an outcome effect of node `a` sets a stage in `b`'s `when.stage` or applies a label `b` triggers on,
+    or `b` waits for the end of `a`'s run (`after`, ADR-0030)."""
+    if a_name and any(str(t) == f"chain {a_name}" or (isinstance(t, dict) and t.get("after") == a_name)
+                      for t in b.get("triggers") or []):
+        return True
     def glob(label):
         return re.sub(r"<[^>]*>", "*", str(label))
     stages = (b.get("when") or {}).get("stage")
@@ -119,7 +123,7 @@ def mention_allowlist(nodes: dict, agents: dict) -> dict:
     for x, nx in graph.items():
         for y, ny in graph.items():
             px, py = agents[x]["persona"], agents[y]["persona"]
-            if px != py and subject(x) == subject(y) and (wakes(nx, ny) or wakes(ny, nx)):
+            if px != py and subject(x) == subject(y) and (wakes(nx, ny, x) or wakes(ny, nx, y)):
                 allowed[px].setdefault(py, set()).add(subject(x))
     return {p: {q: sorted(on) for q, on in sorted(m.items())} for p, m in allowed.items()}
 
@@ -155,6 +159,9 @@ def trigger(text: str, tier: str | None, pr_author: str | None = None, focus: st
     """`issues.labeled factory:ready` → an EVENT trigger of create_automation (air-automations). `k=v` words after
     the event (`pull_request.synchronize by=human`) are the trigger's filters (docs/air-events.md)."""
     event, _, arg = str(text).partition(" ")
+    if event == "chain":  # ADR-0030: the receiver names the node it waits for; `deploy.apply` fills the id from the plan
+        return {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
+                "filters": {}, "after": arg}
     arg = arg.replace("<tier>", tier or "")
     arg = arg.replace("<focus>", focus or "")
     if event.startswith("youtrack."):  # the filter value is case-sensitive: pass it through unchanged
@@ -311,6 +318,10 @@ def this_step(node: dict, focus: str | None) -> str:
 
 def begin_arg(node: str, n: dict) -> str:
     """The number a node begins with; a scheduled routine has no ticket or PR, so it takes none."""
+    chained = [t for t in n["triggers"] if str(t).startswith("chain ")]
+    if chained and not [t for t in n["triggers"] if str(t) != "manual" and not str(t).startswith(("chain ", "schedule ", "webhook "))]:
+        # ADR-0030: a chained run has no issue or PR in its event; the previous run's pushed branch carries the number
+        return "--branch <the branch the run that woke this one pushed>"
     if all(str(t).startswith("schedule ") for t in n["triggers"]):
         return ""
     if any(str(t).startswith("webhook ") for t in n["triggers"]):
@@ -379,9 +390,12 @@ def agent_prompt(name: str, n: dict, config: dict, aname: str, focus: str | None
     arg = ticket_arg(begin_arg(name, n), main_repository, config)
     arg = f" {arg}" if arg else ""
     command_prefix = node_repository_prefix(main_repository, config)
+    copy_hint = ("" if not arg else
+                 " Copy only that branch name; never write the payload or any JSON." if "--branch" in arg else
+                 " Copy only that one number; never write the payload or any JSON.")
     return (f"{who}\n\n{checkout}{text}\n\n## Your skills\n\n{skills}\n\n{mcp}## This step\n\n{this_step(n, focus)}\n\n"
             "## How you start and finish\n\n"
-            f"1. Run `{command_prefix}factory begin {aname}{arg}`.{' Copy only that one number; never write the payload or any JSON.' if arg else ''} "
+            f"1. Run `{command_prefix}factory begin {aname}{arg}`.{copy_hint} "
             "It prints the ticket, the facts and the branch or PR head. "
             "If it exits 10 the node must not act: report the reason and stop.\n"
             "2. Do the role's work. As the last thing you do, report one outcome above with `factory end <outcome>` "
