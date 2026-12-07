@@ -2687,6 +2687,7 @@ class ChainApplyTest(unittest.TestCase):  # #1693: a chain trigger names a node,
         updated = [args for tool, args in a.calls if tool == "update_automation"]
         self.assertEqual(len(updated), 1, a.calls)
         self.assertEqual(updated[0]["triggers"][0]["filters"], {"automation_id": "new-" + source["name"]})
+        self.assertNotIn("after", updated[0]["triggers"][0])  # the node name never reaches Air
         self.assertEqual(updated[0]["triggerVcs"], [{"outputBehaviour": "read-only"}])
 
     def test_chain_prune_drops_a_source_the_plan_does_not_deploy(self):
