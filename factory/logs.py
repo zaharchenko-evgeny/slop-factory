@@ -88,6 +88,8 @@ def export(run, files, secrets):
 
 def url_problem(url, secrets):
     """Why a sink's returned `url` must not be published, or None."""
+    if not isinstance(url, str):
+        return "not a string"
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
         return "not a plain http(s) URL"
@@ -105,9 +107,10 @@ def load_sinks(config):
         name = entry.get("use") if isinstance(entry, dict) else entry
         settings = {k: v for k, v in entry.items() if k != "use"} if isinstance(entry, dict) else {}
         try:
-            owner = plugins.implied_names("log").get(name, name)
-            module = __import__(f"factory_plugins.{owner}", fromlist=["PLUGIN"])
-            sinks.append((name, plugins.load(module.PLUGIN.provides["log"][name])(settings)))
+            cls = plugins.registry(config, use=(("log", name),)).impl("log", name)
+            if cls is None:
+                raise ValueError("no plugin provides this log sink")
+            sinks.append((name, cls(settings)))
         except Exception as e:  # shortcut: any load failure is isolated; a `factory validate` check for `log:` comes later
             LOG.warning("log-sink-unavailable: %s: %s", name, e)
     return sinks

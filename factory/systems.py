@@ -81,7 +81,7 @@ def errors(config, where="factory.yaml"):
         else:
             slot, impl, plugin = found
             settings = {k: v for k, v in entry.items() if k != "use"}
-            built = config_mod.load_plugin_config(plugin, slot, impl, settings, config_mod.Context(instance=name))
+            built = config_mod.load_plugin_config(plugin, slot, impl, settings, config_mod.Context(instance=name), build=False)
             errs += built if isinstance(built, list) else []
     if bind is not None and not isinstance(bind, dict):
         errs.append(f"bad-bind: {where}: `bind` is {{effects: {{op: instance}}, events: {{op: instance}}}}")
@@ -150,9 +150,9 @@ def ambiguity(config, kind, op, target, default):
 def event_ambiguity(config, key, tracker, vcs):
     """`ambiguity` of workflow event `key` in a copy whose tracker and vcs are the adapters `tracker` and `vcs`: the
     copy's own system is the one whose plugin owns the key, the target the slot it fills; None when none owns it."""
-    owner = plugins.owners().get(("event", key))
+    chosen = [plugins.implied_names(slot).get(name) for slot, name in (("tracker", tracker), ("vcs", vcs)) if name]
     own = next(((slot, name) for slot, name in (("tracker", tracker), ("vcs", vcs))
-                if name and plugins.implied_names(slot).get(name) == owner), None)
+                if name and plugins.implied_names(slot).get(name) == plugins.event_owner(key, chosen)), None)
     if own is None:
         return None
     names = [n for n in serving(config, "events", key) if resolve(config, instances(config)[n]["use"])[0] == own[0]]

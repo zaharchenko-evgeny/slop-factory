@@ -142,22 +142,26 @@ def vcs(cfg, env=None):
     return own
 
 
-# The keys of a `tracker:` / `vcs:` block that belong to the adapter (its `settings`); every other key is the engine's
-# (`adapter`, `label_prefix`, `factory_tickets`, the stages and commands) and survives a switch of adapter.
-ADAPTER_SETTINGS = ("repository", "url", "project", "token_env", "done_state", "repository_field", "bot_logins", "scope",
-                    "repositories", "projects", "state_mirror", "state_mirror_field", "state_rules")
+# The keys of a `tracker:` / `vcs:` block that the engine owns (they survive a switch of adapter); every other key is
+# the adapter's setting (`repository`, `scope`, `repository_scopes`, a third-party plugin's own keys).
+TRACKER_ENGINE_KEYS = frozenset({
+    "adapter", "label_prefix", "factory_tickets", "map_label", "review_trigger", "risk_labels", "docs_impact_label",
+    "hold_label", "pr_fact_labels", "needs_human_label", "lesson_label", "comment_label",
+    "stages", "stage_kinds", "commands"})  # the compiled config's stages, their kinds and commands (definition.config)
+VCS_ENGINE_KEYS = frozenset({"adapter"})
 
 
-def split_block(block):
-    """(engine keys, adapter settings) of a `tracker:` or `vcs:` block."""
+def split_block(block, kind="tracker"):
+    """(engine keys, adapter settings) of a `tracker:` (or, with `kind="vcs"`, `vcs:`) block."""
     block = block if isinstance(block, dict) else {}
-    return ({k: v for k, v in block.items() if k not in ADAPTER_SETTINGS},
-            {k: v for k, v in block.items() if k in ADAPTER_SETTINGS})
+    engine = TRACKER_ENGINE_KEYS if kind == "tracker" else VCS_ENGINE_KEYS
+    return ({k: v for k, v in block.items() if k in engine},
+            {k: v for k, v in block.items() if k not in engine})
 
 
-def carried(block):
+def carried(block, kind="tracker"):
     """The keys of `block` that stay when a narrower block names another adapter: the engine's, but not `adapter`."""
-    return {k: v for k, v in split_block(block)[0].items() if k != "adapter"}
+    return {k: v for k, v in split_block(block, kind)[0].items() if k != "adapter"}
 
 
 @dataclass(frozen=True)
@@ -173,10 +177,12 @@ class Context:
         return os.environ.get(name)
 
 
-def load_plugin_config(plugin, slot, name, raw, ctx):
+def load_plugin_config(plugin, slot, name, raw, ctx, build=True):
     """The implementation `name` of `slot` that `plugin` provides, built from its settings `raw`, or the list of its
     `bad-setting` / `missing-setting` lines. The plugin's own loader (`plugin.loaders[slot][name]`: `fn(raw, ctx)`)
-    decides when it declares one; else `raw` maps by name onto the constructor (or dataclass) fields."""
+    decides when it declares one; else `raw` maps by name onto the constructor (or dataclass) fields. `build=False`
+    (`factory validate`) only binds `raw` to the constructor's signature: the constructor never runs, and an empty list
+    is returned when `raw` fits."""
     where = ctx.instance or name
     if not isinstance(raw, dict):
         return [f"bad-setting: {where}: settings are a mapping"]
@@ -192,7 +198,13 @@ def load_plugin_config(plugin, slot, name, raw, ctx):
     errs = [f"bad-setting: {where}.{k}: {name} has no such setting" for k in raw if k not in fields and not open_ended]
     errs += [f"missing-setting: {where}.{k}: {name} needs it" for k, p in fields.items()
              if p.default is p.empty and k not in raw]
-    return errs or cls(**raw)
+    if errs:
+        return errs
+    try:
+        inspect.signature(cls).bind(**raw)
+    except TypeError as e:
+        return [f"bad-setting: {where}: {e}"]
+    return cls(**raw) if build else []
 
 
 def _check(schema, value, where, errs, root_schema=None):

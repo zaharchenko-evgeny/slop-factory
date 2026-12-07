@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -13,6 +14,8 @@ import logs  # noqa: E402
 from factory_plugins.air.log import AirLogSink  # noqa: E402
 from factory_plugins.jsonl.sink import JsonlLogSink  # noqa: E402
 from ports.log import RunLogContext  # noqa: E402
+from test_plugins import FakePlugins  # noqa: E402
+import plugins  # noqa: E402
 
 TOKEN = "ghp_supersecrettoken123"
 ENV = {"MY_TOKEN": TOKEN, "HOME": "/root", "PLAIN": "visible-value"}
@@ -114,6 +117,15 @@ class ReturnedUrls(unittest.TestCase):
                 self.assertEqual(self.check(url).urls, [])
 
 
+class NonStringUrls(unittest.TestCase):
+    def test_a_sink_returning_something_that_is_no_string_is_dropped_not_raised(self):
+        for url in (5, ["https://x.example/"], b"https://x.example/", {"url": "https://x.example/"}):
+            with self.subTest(url=url):
+                result, _ = publish(sinks=[("rec", Recorder(url))])
+                self.assertEqual((result.urls, result.warnings), ([], ["log-url-dropped: rec: not a string"]))
+        self.assertEqual(logs.url_problem(None, []), "not a string")
+
+
 class Dispatch(unittest.TestCase):
     def test_failing_sink_is_isolated_and_logged_without_the_secret(self):
         good = Recorder("https://x.example/ok")
@@ -143,6 +155,28 @@ class Dispatch(unittest.TestCase):
             result = logs.publish(config, run_context(metadata={"run_url": "https://air.example/r/1"}), {"a.md": "x"}, environ=ENV)
             self.assertEqual(result.urls, ["https://air.example/r/1"])
             self.assertEqual(len(path.read_text().splitlines()), 1)
+
+
+class ThirdPartySink(FakePlugins):
+    def test_a_third_party_sink_loads_through_the_registry_and_its_trust_check(self):
+        self.plugin("chatty", 'provides={"log": {"chatlog": "fakeplug.chatty.impl:Sink"}}', """
+            class Sink:
+                def __init__(self, settings):
+                    self.room = settings["room"]
+
+                def put(self, run, files):
+                    return "https://chat.example/" + self.room
+            """)
+        config = {"log": [{"use": "chatlog", "room": "ops"}]}
+        self.assertEqual([n for n, _ in logs.load_sinks(config)], ["chatlog"])
+        self.assertEqual(logs.publish(config, run_context(), {}, environ=ENV).urls, ["https://chat.example/ops"])
+
+    def test_a_sink_from_an_untrusted_place_is_a_warning_not_a_load(self):
+        self.plugin("chatty", 'provides={"log": {"chatlog": "fakeplug.chatty.impl:Sink"}}', "class Sink:\n    def __init__(self, s): pass\n")
+        with patch.object(plugins, "trusted_roots", lambda: [ROOT]), self.assertLogs("factory.logs", "WARNING") as logged:
+            plugins.reset()
+            self.assertEqual(logs.load_sinks({"log": ["chatlog"]}), [])
+        self.assertIn("untrusted-plugin", "\n".join(logged.output))
 
 
 class BuiltInSinks(unittest.TestCase):
