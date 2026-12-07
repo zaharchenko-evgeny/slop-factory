@@ -125,7 +125,7 @@ class AliasesAndEventsTest(FakePlugins):
         self.plugin("chatty", 'aliases={"tracker": ("chat",)}, provides={"log": {"jsonl": "fakeplug.chatty.impl:Sink"}, '
                               '"tracker-contract": {"chat": "fakeplug.chatty.impl:Contract"}}')
         self.assertEqual(plugins.implied_names("tracker")["chat"], "chatty")
-        self.assertEqual(plugins.implied_names("log"), {"jsonl": "chatty"})
+        self.assertEqual(plugins.implied_names("log"), {"air": "air", "jsonl": "chatty"})  # air provides its own sink
         self.assertNotIn("tracker-contract", plugins._implied_table())  # a contract is not a system a config names
         self.assertEqual(plugins.selected({"tracker": {"adapter": "chat"}}), ("chatty", "github"))
         self.assertIn("unknown-tracker: x: nope", plugins.impl_error({}, "tracker", "nope", "x"))
