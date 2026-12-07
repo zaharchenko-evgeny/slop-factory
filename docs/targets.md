@@ -203,7 +203,6 @@ recording for a `WEBHOOK` create with `factory contracts refresh`.
 - Scheduled runs use the creator's token; an expired login makes schedules silent.
 - Two triggers that fire together start two runs; the tracker claim makes the second one exit.
 - A run that fails before its session starts cannot be rerun from its payload (AIRA-1300).
-- Automation chaining (`Automation finished`, AIRA-1476) is not available yet; the tracker stages chain the steps instead.
 
 ## Probed Air facts (#152)
 

@@ -17,3 +17,6 @@ dist/
 # Progress UI development dependencies and incremental compiler state
 /ui/node_modules/
 /ui/*.tsbuildinfo
+
+# Editor and tool state written into the checkout by a local IDE agent
+/.unipi/

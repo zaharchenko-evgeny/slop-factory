@@ -66,6 +66,25 @@ accepts `by`. A node woken by `push` or `check_suite` has no PR or ticket number
 `pr: closed` stands for a close without a merge. Air has a separate `pull_request.merged` event. Whether `pull_request.closed`
 also fires for a merged PR is not probed; a node that must skip merged PRs checks the PR state in its `when`.
 
+## Automation events
+
+| Workflow trigger | Air trigger | Status |
+| --- | --- | --- |
+| `{ after: <node> }` | `{triggerType: EVENT, source: automation, eventType: automation.finished, filters: {automation_id: <uuid>}}` | shape probed (AIRA-1543); Air shipped it in AIRA-1476; planned, diffed and resolved by `factory deploy` per copy (#1693) |
+
+The trigger is set on the **receiver**, and `automation_id` is the id of the source automation, the node named by `after`.
+It fires about one minute after the source run finishes **successfully**, because Air first learns which branch the run
+pushed. Air dedupes on `(triggerId, triggeredByRunId)`. A run whose outcome was `blocked` or `error` still finished
+successfully, and there is no outcome filter, so it wakes the receiver too. The input is text: the run's summary and
+links, the repository, the branch the run started from, the branch it pushed and a link to the run. It carries no issue or
+PR number, so a chained node reads the number from the pushed branch (`ez/<issue>-<slug>`). The design is
+[ADR-0030](adr/0030-chained-edges.md). AIRA-1626 is open: a chain across two projects shows one project's results to
+members of the other, so keep a chain inside one project. `factory validate` refuses an `after` beside another wake
+(`chain-with-label`, `chain-with-stage`, `chain-with-other`), an unknown node (`chain-unknown-node`), a node without a
+`when` (`chain-needs-when`) and a loop no counting guard bounds (`chain-cycle-unbounded`).
+
+A chain event Air never delivers is not recovered yet: `factory reconcile` still re-fires labels only (#1694).
+
 ## YouTrack events
 
 A ticket trigger of a team whose tickets live in YouTrack compiles to a YouTrack trigger. `factory deploy plan` prints it.
@@ -89,7 +108,6 @@ Field names and values are case-sensitive. A YouTrack trigger takes no PR events
 
 | Event | Fallback |
 | --- | --- |
-| Automation finished (AIRA-1476) | The tracker stage chains the next step. |
 | PR labels on `pull_request.opened` and `synchronize` (AIRA-970) | The run checks the `ez/` branch prefix and exits at once otherwise. |
 | A trigger with NOT or OR (`not by factory`, `a or b`) | Use `by: human`, or list two triggers. |
 | Any event outside the tables above (a check run, a tag push, a deployment) | A `webhook` trigger, then a `schedule` trigger, then the reconcile sweep. |

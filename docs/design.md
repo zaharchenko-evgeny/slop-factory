@@ -120,6 +120,7 @@ The tracker label is the ticket's state. Each GitHub event starts one step that
 runs one role, and the step script decides the next state. The chart, the
 events, and the automations are in [the delivery state chart](statechart.md).
 Every step runs the same way: one node of the team's workflow, started by an Air automation or by hand.
+An edge may be a chain: the next node starts when this run finishes, after Air has pushed its branch, while the tracker stage stays the state ([ADR-0030](adr/0030-chained-edges.md)).
 
 ## 7. Plugins (ADR-0004)
 
