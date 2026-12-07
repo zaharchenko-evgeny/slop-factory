@@ -486,7 +486,18 @@ class YouTrackTicketStore:
         self.set_field(n, self.state_field or "State", self.done_state)
 
     def _command(self, n, query):
-        self.run("POST", f"/api/issues/{n}/execute", {"query": query})
+        """Apply the YouTrack command `query` to issue `n` (`POST /api/commands`; the issue has no `execute` subresource)."""
+        self.run("POST", "/api/commands", {"query": query, "issues": [{"idReadable": str(n)}]})
+
+    def _link(self, parent, child, on, query):
+        """Run link command `query` on `on`; when it fails, tell the ticket which child exists and which link failed, then re-raise."""
+        try:
+            self._command(on, query)
+        except Exception as error:
+            self.comment(parent, effects.tagged(
+                f"The split stopped. Child {child} exists. The link `{query}` on {on} failed: {str(error)[:300]}. "
+                f"A retry reuses {child} and adds the missing links."))
+            raise
 
     def scope_of(self, repo):
         """The scope a ticket for repository `repo` (a name or owner/repo) gets: that repository's
@@ -510,8 +521,13 @@ class YouTrackTicketStore:
         """Per child: reuse the subtask of that title, then add each link that is missing (a retry converges). The
         child depends on the children of the repositories it is `after` (`gate_port.child_links`) and blocks the
         parent; its repository field is its `repo`; `ready` is set last, once the links exist."""
-        subs = {c["summary"]: c["idReadable"] for c in self.run(
-            "GET", f"/api/issues?query={urllib.parse.quote(f'subtask of: {n}')}&fields=idReadable,summary&{TOP}")}
+        found = lambda q: self.run("GET", f"/api/issues?query={urllib.parse.quote(q)}&fields=idReadable,summary,description&{TOP}")
+        subs = {c["summary"]: c["idReadable"] for c in found(f"subtask of: {n}")}
+        linked = set(subs.values())
+        mark = CHILD_MARK.format(n=n)  # a child whose link failed carries the marker but is not yet a subtask
+        for c in found(f"{{{mark}}}"):
+            if mark in (c.get("description") or ""):
+                subs.setdefault(c["summary"], c["idReadable"])
         blockers, wrote, made, links = set(self.open_blockers_all(n)), False, {}, child_links(children)
         for k in child_order(links):
             c = children[k]
@@ -522,18 +538,22 @@ class YouTrackTicketStore:
             if child is None:
                 child = self._create(c["title"], f"{c.get('body', '')}\n\n{CHILD_MARK.format(n=n)}",
                                      **({"repo": repo} if repo else {}), **({"scope": scope} if scope else {}))
-                self._command(child, f"subtask of {n}")
+                self._link(n, child, child, f"subtask of {n}")
                 wrote = True
-            elif repo:
-                wrote = self.set_field(child, self.repository_field, repo) or wrote
+            else:
+                if repo:
+                    wrote = self.set_field(child, self.repository_field, repo) or wrote
+                if child not in linked:
+                    self._link(n, child, child, f"subtask of {n}")
+                    wrote = True
             made[k] = child
             have = self.open_blockers_all(child)
             for j in links[k]:
                 if j in made and made[j] not in have:
-                    self._command(child, f"depends on {made[j]}")
+                    self._link(n, child, child, f"depends on {made[j]}")
                     wrote = True
             if child not in blockers:
-                self._command(n, f"depends on {child}")
+                self._link(n, child, n, f"depends on {child}")
                 wrote = True
             wrote = self.set_stage(child, ready, []) or wrote
         return wrote
