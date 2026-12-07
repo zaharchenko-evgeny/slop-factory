@@ -1030,7 +1030,7 @@ def all_numberless(triggers):
 def main_keys():
     """The workflow trigger keys: the contract's, then those the plugins' `events` declare, `after` last."""
     base = ("stage", "label", "schedule", "webhook")
-    wakes = [k for name in plugins.KNOWN for k, spec in plugins.declaration(name).events.items() if "wake" in spec]
+    wakes = [k for name in plugins.discovered() for k, spec in plugins.declaration(name).events.items() if "wake" in spec]
     return base + tuple(k for k in dict.fromkeys(wakes) if k not in base) + ("after",)
 
 
