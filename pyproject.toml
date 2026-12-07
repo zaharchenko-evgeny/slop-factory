@@ -8,6 +8,25 @@ dependencies = ["pyyaml>=6", "jinja2>=3"]
 [project.scripts]
 factory = "cli:main"
 
+[project.entry-points."slop_factory.plugins"]
+comments = "factory_plugins.comments:PLUGIN"
+notify = "factory_plugins.notify:PLUGIN"
+notify_email = "factory_plugins.notify_email:PLUGIN"
+github = "factory_plugins.github:PLUGIN"
+youtrack = "factory_plugins.youtrack:PLUGIN"
+space = "factory_plugins.space:PLUGIN"
+air = "factory_plugins.air:PLUGIN"
+local = "factory_plugins.local:PLUGIN"
+claude = "factory_plugins.claude:PLUGIN"
+codex = "factory_plugins.codex:PLUGIN"
+junie = "factory_plugins.junie:PLUGIN"
+pi = "factory_plugins.pi:PLUGIN"
+chart = "factory_plugins.chart:PLUGIN"
+facts = "factory_plugins.facts:PLUGIN"
+host = "factory_plugins.host:PLUGIN"
+docker = "factory_plugins.docker:PLUGIN"
+docker_sandbox = "factory_plugins.docker_sandbox:PLUGIN"
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

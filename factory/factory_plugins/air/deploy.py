@@ -1032,7 +1032,7 @@ def deploy(mode: str, allow_delete: bool, plan: dict, automations: Mcp, cloud: M
         label_changes = [c for c in label_changes if c[0] != "remove"]
     # the tracker's own setup beside the labels (youtrack: tags and field values), from the `deploy.tracker` hooks;
     # without a config, every plugin's hook sets up what the plan names
-    setup = plugins.registry(config) if config is not None else plugins.Registry(plugins.KNOWN)
+    setup = plugins.registry(config) if config is not None else plugins.Registry(plugins.discovered())
     trackers = [p for hook in setup.hook("deploy.tracker") if (p := hook(plan, yt_run)) is not None]
     if errors := [p.error for p in trackers if p.error]:
         for e in errors:
