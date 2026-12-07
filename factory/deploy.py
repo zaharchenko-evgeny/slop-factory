@@ -390,9 +390,12 @@ def agent_prompt(name: str, n: dict, config: dict, aname: str, focus: str | None
     arg = ticket_arg(begin_arg(name, n), main_repository, config)
     arg = f" {arg}" if arg else ""
     command_prefix = node_repository_prefix(main_repository, config)
+    copy_hint = ("" if not arg else
+                 " Copy only that branch name; never write the payload or any JSON." if "--branch" in arg else
+                 " Copy only that one number; never write the payload or any JSON.")
     return (f"{who}\n\n{checkout}{text}\n\n## Your skills\n\n{skills}\n\n{mcp}## This step\n\n{this_step(n, focus)}\n\n"
             "## How you start and finish\n\n"
-            f"1. Run `{command_prefix}factory begin {aname}{arg}`.{' Copy only that one number; never write the payload or any JSON.' if arg else ''} "
+            f"1. Run `{command_prefix}factory begin {aname}{arg}`.{copy_hint} "
             "It prints the ticket, the facts and the branch or PR head. "
             "If it exits 10 the node must not act: report the reason and stop.\n"
             "2. Do the role's work. As the last thing you do, report one outcome above with `factory end <outcome>` "

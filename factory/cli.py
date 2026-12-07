@@ -135,10 +135,17 @@ def ticket_ref(text):
 
 
 def issue_of_branch(branch):
-    """The ticket number of a factory branch (`<prefix>/<issue>-<slug>`), else None (ADR-0030: a chained run's only
-    handle). One path segment, then the number and a dash: another branch shape gets no number rather than a guess."""
-    m = re.fullmatch(r"[^/]+/(\d+)-.+", branch or "")
-    return int(m[1]) if m else None
+    """The ticket number of a factory branch, matched against the team's `branch_pattern` (`ez/{ticket}-{slug}`), else
+    None (ADR-0030: the branch the previous run pushed is a chained run's only handle)."""
+    head, _, tail = (config.load().get("branch_pattern") or "{ticket}").partition("{ticket}")
+    separator = tail.partition("{")[0]
+    if not branch or not branch.startswith(head):
+        return None
+    rest = branch[len(head):]
+    if not separator:
+        return int(rest) if rest.isdigit() else None
+    digits, found, slug = rest.partition(separator)
+    return int(digits) if found and slug and digits.isdigit() else None
 
 
 def begin(argv, team=None):

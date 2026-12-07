@@ -98,9 +98,22 @@ class BeginEndTest(unittest.TestCase):
     def test_begin_refuses_a_branch_without_a_ticket_number(self):
         self.tracker()
         Path("event.json").unlink()
-        code, out = self.run_cli("begin", "implement-medium", "--branch", "main", "--tracker", "memory:tickets.json")
-        self.assertEqual(code, 10, out)
-        self.assertIn("no ticket number in branch", out)
+        for branch in ("main", "release/2024-11", "ez/notanumber-x"):
+            with self.subTest(branch=branch):
+                code, out = self.run_cli("begin", "implement-medium", "--branch", branch,
+                                         "--tracker", "memory:tickets.json")
+                self.assertEqual(code, 10, out)
+                self.assertIn("no ticket number in branch", out)
+
+    def test_begin_keeps_a_pull_request_event_when_it_is_given_one(self):
+        """`--pr` is the event; `--branch` only names the run's branch, so the event type stays GitHub's (review of #1699)."""
+        self.tracker(stage="changes-requested", pr=300, pr_state="open", round_complete=True)
+        with mock.patch.object(cli, "from_main", return_value=str(ROOT)):
+            code, out = self.run_cli("begin", "fix", "--pr", "300", "--branch", "ez/7-x", "--tracker", "memory:tickets.json")
+        self.assertEqual((code, json.loads(out)["ticket"]), (0, 7), out)
+        event = json.loads(Path(".factory/event/fix.json").read_text())
+        self.assertNotEqual(event["eventType"], "automation.finished")
+        self.assertEqual(event["pull_request"], {"number": 300})
 
     def test_begin_takes_a_youtrack_ticket_id(self):  # #1319: a YouTrack gate owns only PROJECT-N
         self.tracker()
