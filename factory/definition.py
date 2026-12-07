@@ -11,11 +11,13 @@ from pathlib import Path
 
 import yaml
 
+import config as config_mod
 import contracts
 import effects
 import plugins  # ADR-0026: a plugin's code is imported when the core calls it
 import repo_ref
 import scopes
+import systems
 
 FACTORY = "factory.yaml"
 WORKFLOW = "workflow.yaml"
@@ -184,7 +186,7 @@ def _layered(defn, kind, env, entry):
             continue
         b = {k: v for k, v in b.items() if not (i == 0 and k in local)}
         same = (b.get("adapter") or adapter) == (out.get("adapter") or adapter)
-        out = {**{k: v for k, v in out.items() if same or k not in scopes.SYSTEM_KEYS}, **b}
+        out = {**(out if same else config_mod.split_block(out)[0]), **b}
     return {**out, "adapter": adapter}
 
 
@@ -690,6 +692,7 @@ def errors(defn):
         errs.append("removed-key: defaults.settings.issues_token_env: declare `token: <SECRET_NAME>` on each environment "
                     "repository the gate writes with it (ADR-0027)")
     errs += scopes.errors(f)  # environments with their own trackers (#1069)
+    errs += systems.errors(f)  # extra named instances and what binds to them
     if "label_prefix" in (f.get("tracker") or {}) and not (
             isinstance(f["tracker"]["label_prefix"], str) and f["tracker"]["label_prefix"]):
         errs.append("bad-label-prefix: factory.yaml: `tracker.label_prefix` is a non-empty string")
@@ -1301,6 +1304,7 @@ def to_project(defn):
         **({"surface": f["surface"]} if f.get("surface") else {}),  # where the nodes run (ADR-0026: air, local)
         **({"surfaces": f["surfaces"]} if f.get("surfaces") else {}),  # named surface instances (ADR-0029)
         **({"executors": f["executors"]} if f.get("executors") else {}),  # where local agents run (ADR-0029)
+        **{k: f[k] for k in ("systems", "bind") if f.get(k)},  # extra system instances and their bindings
     }
     return descriptor, {"format": 2, "adapters": {"ticket": (f.get("tracker") or {}).get("adapter", "github-issues"),
                                                   "pr": "github"},

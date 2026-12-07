@@ -28,6 +28,7 @@ import project as project_mod
 import repo_ref
 import scopes as scopes_mod
 import surfaces
+import systems
 import vocab
 from ports.system import TrackerSchema
 
@@ -641,6 +642,7 @@ def output_errors(nodes: dict, config: dict) -> list[str]:
     if surfaces.selected(config):
         errs += _surface_errors(nodes, config, defn)
     errs += effect_errors(nodes, config, defn)
+    errs += event_binding_errors(nodes, config, defn)
     return errs
 
 
@@ -820,12 +822,18 @@ def effect_errors(nodes: dict, config: dict, defn: dict | None = None) -> list[s
         for env, t_adapter, v_adapter in _node_effect_targets(k, n, config, defn):
             ticket_kinds, pr_kinds = handlers(t_adapter, v_adapter)
             for e in node_effects:
-                kind = next((key for key in e if key not in ("on", "edit")), None)
+                kind, tgt = systems.effect_op(e)
                 if not kind:
                     continue
-                on = e.get("on")
-                tgt = on if on in feat_triggers else effects_mod.target({"kind": kind, "on": on})
+                tgt = e["on"] if e.get("on") in feat_triggers else tgt
                 if registry.effect(kind, tgt) is not None:
+                    continue
+                if systems.serving(config, "effects", kind, tgt):  # an extra instance handles it: `bind:` must pick when two can
+                    own = {"ticket": (t_adapter, ticket_kinds), "pr": (v_adapter, pr_kinds)}.get(tgt, (None, None))
+                    msg = systems.ambiguity(config, "effects", kind, tgt,
+                                            own[0] if own[1] and (kind in own[1] or effects_mod.ANY in own[1]) else None)
+                    if msg and f"ambiguous-binding: nodes.{k} env {env}: {msg}" not in errs:
+                        errs.append(f"ambiguous-binding: nodes.{k} env {env}: {msg}")
                     continue
                 if tgt == "ticket":
                     if ticket_kinds is None or kind in ticket_kinds or effects_mod.ANY in ticket_kinds:
@@ -837,6 +845,22 @@ def effect_errors(nodes: dict, config: dict, defn: dict | None = None) -> list[s
                 if msg not in errs:
                     errs.append(msg)
     return errs
+
+
+def event_binding_errors(nodes: dict, config: dict, defn: dict | None) -> list[str]:
+    """`ambiguous-binding: nodes.<name> env <env>: <key> on <slot>: ...` for a trigger key that the copy's own system
+    and an extra `systems:` instance can both serve with no `bind.events` entry (systems.event_ambiguity)."""
+    if defn is None or not systems.instances(config):
+        return []
+    errs = []
+    for k, n in (nodes.get("nodes") or {}).items():
+        triggers = [t for t in ((defn["workflow"].get("nodes") or {}).get(k) or {}).get("triggers") or []
+                    if isinstance(t, dict)]
+        for env, t_adapter, v_adapter in ([] if n.get("enabled") is False else _node_effect_targets(k, n, config, defn)):
+            for key in dict.fromkeys(definition.trigger_parts(t)[0] for t in triggers):
+                if msg := systems.event_ambiguity(config, key, t_adapter, v_adapter):
+                    errs.append(f"ambiguous-binding: nodes.{k} env {env}: {msg}")
+    return list(dict.fromkeys(errs))
 
 
 def main(argv: list[str]) -> int:

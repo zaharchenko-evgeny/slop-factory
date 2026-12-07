@@ -2,7 +2,7 @@
 
 An environment may name its own tracker, `environments.<env>.tracker: {adapter, ..., scope}`: a project of the factory.
 Unset keys come from the top-level `tracker` when the adapters match; with another adapter only the factory's own keys
-(stages, labels, ...) carry over, never the system's (`SYSTEM_KEYS`). `scope` is the environment's share of that
+(stages, labels, ...) carry over, never the system's (`config.ADAPTER_SETTINGS`). `scope` is the environment's share of that
 tracker, in the tracker's terms: `{label}` on github-issues (the ticket carries the label), `{field, value}` on youtrack
 (the ticket's custom field holds the value; `type` is the field's YouTrack type, used when a ticket is created). A
 ticket inside no environment's scope is no environment's: the gate leaves it alone. A team with no environment tracker
@@ -16,11 +16,10 @@ has none of this: its one top-level tracker, as before.
   effects are ones its environment's vcs applies.
 - `ScopedTracker`: the gate's tracker over the project environments: each ticket goes to its environment's tracker.
 """
+import config as config_mod
 import plugins
 import repo_ref
 
-SYSTEM_KEYS = ("adapter", "repository", "url", "project", "token_env", "done_state", "repository_field", "bot_logins",
-               "scope", "repositories", "projects", "state_mirror", "state_mirror_field", "state_rules")
 SCOPE_KEYS = {"github-issues": ({"label"}, set()), "youtrack": ({"field", "value"}, {"type"})}  # (required, optional)
 
 
@@ -46,8 +45,8 @@ def merged(config, block):
     """Environment tracker `block` over the top-level tracker: every unset key when the adapters match, else only the
     factory's own keys."""
     top = config.get("tracker") or {}
-    keep = (lambda k: k != "scope") if adapter(top) == adapter(block) else (lambda k: k not in SYSTEM_KEYS)
-    return {**{k: v for k, v in top.items() if keep(k)}, **block}
+    kept = {k: v for k, v in top.items() if k != "scope"} if adapter(top) == adapter(block) else config_mod.carried(top)
+    return {**kept, **block}
 
 
 def project_envs(config):
