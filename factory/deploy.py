@@ -726,12 +726,19 @@ def _surface_errors(nodes: dict, config: dict, defn: dict | None) -> list[str]:
                         more = c_filters.get(native.get("source")) or {}
                         if more:
                             native = {**native, "filters": {**native.get("filters", {}), **more}}
-                    if native is None or surf.trigger(native) is None:
+                    if native is None or not hasattr(surf, "trigger") or surf.trigger(native) is None:
                         msg = (f"unsupported-trigger: nodes.{k} env {env}: {resolved} on {stype}: "
                                f"{_unsupported_trigger_reason(native, stype)}")
                         if msg not in errs:
                             errs.append(msg)
     return errs
+
+
+def _effect_repository(env_repos: list[dict]) -> dict | None:
+    """The repository whose tracker and vcs an environment's effects run on: the first writable, else the first with a
+    tracker, else the first."""
+    return (next((r for r in env_repos if r["write"]), None) or next((r for r in env_repos if r["tracker"]), None)
+            or (env_repos[0] if env_repos else None))
 
 
 def _node_effect_targets(k: str, n: dict, config: dict, defn: dict | None) -> list[tuple]:
@@ -746,10 +753,7 @@ def _node_effect_targets(k: str, n: dict, config: dict, defn: dict | None) -> li
                     t_adapter = c["tracker"].get("adapter") if c["tracker"] else None
                     v_adapter = c["vcs"].get("adapter") if c["vcs"] else "github"
                 else:
-                    env_repos = definition.repositories(defn, env)
-                    r0 = (next((r for r in env_repos if r["write"]), None)
-                          or next((r for r in env_repos if r["tracker"]), None)
-                          or (env_repos[0] if env_repos else None))
+                    r0 = _effect_repository(definition.repositories(defn, env))
                     t_adapter = (r0["tracker"] or {}).get("adapter") if r0 and r0["tracker"] else None
                     v_adapter = (r0["vcs"] or {}).get("adapter") if r0 and r0["vcs"] else "github"
                 if (env, t_adapter, v_adapter) not in out:
@@ -757,10 +761,7 @@ def _node_effect_targets(k: str, n: dict, config: dict, defn: dict | None) -> li
             return out
         envs = definition.node_environments(defn, k) or [definition.default_environment(defn) or "default"]
         for env in envs:
-            env_repos = definition.repositories(defn, env) if env in (defn["factory"].get("environments") or {}) else []
-            r0 = (next((r for r in env_repos if r["write"]), None)
-                  or next((r for r in env_repos if r["tracker"]), None)
-                  or (env_repos[0] if env_repos else None))
+            r0 = _effect_repository(definition.repositories(defn, env) if env in (defn["factory"].get("environments") or {}) else [])
             t_adapter = (r0["tracker"] or {}).get("adapter") if r0 and r0["tracker"] else scopes_mod.adapter(config.get("tracker"))
             v_adapter = (r0["vcs"] or {}).get("adapter") if r0 and r0["vcs"] else (config_mod.vcs(config, env).get("adapter") or "github")
             if (env, t_adapter, v_adapter) not in out:
@@ -777,17 +778,16 @@ def _node_effect_targets(k: str, n: dict, config: dict, defn: dict | None) -> li
 def effect_errors(nodes: dict, config: dict, defn: dict | None = None) -> list[str]:
     """Check every outcome effect against the node environment's tracker/vcs `Effect` declarations and enabled
     feature resolvers (`Plugin.effects`). Reports `unsupported-effect: nodes.<name> env <env>: <kind> on <target>: no handler`."""
-    registry = plugins.registry(config)
-    defn_reg = plugins.registry(defn["factory"]) if defn is not None else None
-    feat_triggers = registry.triggers() | (defn_reg.triggers() if defn_reg is not None else set())
+    registry = plugins.registry(defn["factory"] if defn is not None else config)
+    feat_triggers = registry.triggers()
     cache, errs = {}, []
 
     def handlers(t_adapter, v_adapter):
         key = (t_adapter, v_adapter)
         if key in cache:
             return cache[key]
-        t_cls = (registry.impl("tracker", t_adapter) or (defn_reg.impl("tracker", t_adapter) if defn_reg else None)) if t_adapter else None
-        v_cls = (registry.impl("vcs", v_adapter) or (defn_reg.impl("vcs", v_adapter) if defn_reg else None)) if v_adapter else None
+        t_cls = registry.impl("tracker", t_adapter) if t_adapter else None
+        v_cls = registry.impl("vcs", v_adapter) if v_adapter else None
         if t_adapter is None:
             ticket_kinds = set()
         elif t_cls is None:

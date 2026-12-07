@@ -151,13 +151,17 @@ def plan_air(nodes: dict, config: dict) -> dict:
                 native = core.native_trigger(t, None, bot if aname.startswith(core.BOT_FILTERED) else None, None,
                                              scope["name"] if scope else None, repo_tags, bot, schedules=scheds,
                                              ci_workflow=(copy_ or {}).get("ci"))  # #1259: the CI of the copy's own environment
+                if native is None:
+                    raise ValueError(f"unsupported-trigger: nodes.{name}: {t!r} has no Air trigger")
                 if project:
                     native = core.scope_filter(native, trackers[project])
                 more = {**narrow.get(native.get("source"), {}),
                         **(((copy_ or {}).get("filters") or {}).get(native.get("source")) or {})}
                 if more:
                     native = {**native, "filters": {**native.get("filters", {}), **more}}
-                trig.append(surface.trigger(native))
+                if (compiled := surface.trigger(native)) is None:
+                    raise ValueError(f"unsupported-trigger: nodes.{name}: {t!r} has no Air trigger")
+                trig.append(compiled)
             automation_repository = core.repository((copy_ or {}).get("repo")
                                                     or repos.get(envs_def[env]["repository"]) or primary)
             # A node with custom MCP servers runs in an environment of its own: setup writes `.mcp.json` per environment

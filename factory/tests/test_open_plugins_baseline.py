@@ -97,10 +97,9 @@ class OpenPluginsBaselineTest(unittest.TestCase):
         # D1: `accept-knowledge.outcomes.accepted` uses `if: {pr: approved}` and evaluates cleanly
         accepted = outcomes["accept-knowledge"]["accepted"]
         self.assertEqual(accepted, {"if": {"pr": "approved"}, "effects": [{"merge": "match-head"}]})
-        approved_facts = {"pr_state": "open", "head": "abc",
-                          "reviews": [{"agent": True, "commit_id": "abc", "verdict": "approve"}]}
+        approved_facts = {"pr_state": "open", "round_complete": True, "round_verdict": "approve"}
         self.assertTrue(gate.guard_holds(accepted["if"], approved_facts))
-        self.assertFalse(gate.guard_holds(accepted["if"], {**approved_facts, "reviews": []}))
+        self.assertFalse(gate.guard_holds(accepted["if"], {**approved_facts, "round_complete": False}))
 
     def test_slop_unused_local_surface_does_not_block_air_but_selected_local_reports_gaps(self):
         with_unused_local = {**self.conf, "surfaces": {"local-sbx": {"type": "local"}}}
