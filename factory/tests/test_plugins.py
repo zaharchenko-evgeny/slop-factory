@@ -108,6 +108,62 @@ class SelectionTest(FakePlugins):
             plugins.owners()
 
 
+class AliasesAndEventsTest(FakePlugins):
+    """Open-plugins slice 2: `aliases` and `provides` replace the core's `IMPLIED` table; `events` carry the vocabulary."""
+
+    def test_the_implied_table_comes_from_the_plugins(self):
+        self.assertFalse(hasattr(plugins, "IMPLIED"))
+        self.assertEqual(plugins.implied_names("tracker"), {"github-issues": "github", "github": "github", "youtrack": "youtrack"})
+        self.assertEqual(plugins.implied_names("vcs"), {"github": "github", "space": "space"})
+        self.assertEqual(plugins.implied_names("surface"), {"air": "air", "local": "local"})
+        self.assertEqual(plugins.implied_names("agent"), {"claude-code": "claude", "claude": "claude", "codex": "codex",
+                                                          "junie": "junie", "pi": "pi"})
+        self.assertEqual(plugins.implied_names("executor"), {"host": "host", "docker": "docker", "docker-sandbox": "docker_sandbox"})
+        self.assertEqual(plugins.implied_names("tool"), {"chart": "chart", "facts": "facts"})
+        self.assertEqual(plugins.implied_names("nothing"), {})
+
+    def test_an_alias_and_a_log_sink_turn_a_plugin_on(self):
+        self.plugin("chatty", 'aliases={"tracker": ("chat",)}, provides={"log": {"jsonl": "fakeplug.chatty.impl:Sink"}, '
+                              '"tracker-contract": {"chat": "fakeplug.chatty.impl:Contract"}}')
+        self.assertEqual(plugins.implied_names("tracker")["chat"], "chatty")
+        self.assertEqual(plugins.implied_names("log"), {"jsonl": "chatty"})
+        self.assertNotIn("tracker-contract", plugins._implied_table())  # a contract is not a system a config names
+        self.assertEqual(plugins.selected({"tracker": {"adapter": "chat"}}), ("chatty", "github"))
+        self.assertIn("unknown-tracker: x: nope", plugins.impl_error({}, "tracker", "nope", "x"))
+        self.assertEqual(plugins.impl_error({}, "tracker", "chat", "x"), "module-off: x: chat needs plugins: [chatty]")
+
+    def test_a_name_is_turned_on_by_one_plugin_only(self):
+        self.plugin("aa", 'aliases={"tracker": ("youtrack",)}')
+        with self.assertRaisesRegex(ValueError, "plugin-clash: tracker youtrack: provided by youtrack and aa"):
+            plugins.implied_names("tracker")
+
+    def test_events_are_owned_by_the_plugin_that_declares_them(self):
+        self.assertEqual({k: plugins.owner(k, "event") for k in ("pr", "ci", "issues", "workflow_run", "field", "youtrack")},
+                         {"pr": "github", "ci": "github", "issues": "github", "workflow_run": "github", "field": "youtrack",
+                          "youtrack": "youtrack"})
+        self.assertEqual(plugins.event("pr")["filters"], ("by", "state", "pr_author", "label"))
+        self.assertIn("wake", plugins.event("ci"))
+        self.assertIn("native", plugins.event("check_suite"))
+        self.assertEqual(plugins.event("ticket:resolved")["only"], ("youtrack", "YouTrack"))
+        self.assertIsNone(plugins.event("schedule"))  # the core's own events have no plugin
+        self.assertIsNone(plugins.owner("pr"))  # an event key is not a guard, effect or trigger key
+
+    def test_two_plugins_cannot_own_one_event(self):
+        self.plugin("aa", 'events={"pr": {"filters": ()}}')
+        with self.assertRaisesRegex(ValueError, "plugin-clash: event pr: owned by github and aa"):
+            plugins.owners()
+
+    def test_a_plugin_event_reaches_the_native_compiler(self):
+        self.plugin("chat", 'events={"chat": {"native": "fakeplug.chat.impl:native"}}', """
+            def native(event, arg, place):
+                return {"source": "chat", "type": event, "filters": {"room": arg}}
+            """)
+        import deploy
+        self.assertEqual(deploy.native_trigger("chat.message general"),
+                         {"source": "chat", "type": "chat.message", "filters": {"room": "general"}})
+        self.assertIsNone(deploy.native_trigger("nobody.heard"))  # no plugin owns the family: unbound
+
+
 class OwnershipTest(FakePlugins):
     def test_the_comments_keys(self):
         self.assertEqual({plugins.owner(k, of) for k, of in [("mention", "guard"), ("mention", "trigger"),
@@ -222,8 +278,8 @@ class LazinessTest(unittest.TestCase):
                     pass
                 """)
         self.assertEqual(mods, ["factory_plugins",
-                                *(f"factory_plugins.{p}" for p in ("air", "chart", "claude", "codex", "comments", "docker", "docker_sandbox", "facts", "github", "host", "junie",
-                                                                    "local", "notify", "notify_email", "pi", "space", "youtrack"))])
+                                *(f"factory_plugins.{p}" for p in ("air", "chart", "claude", "codex", "comments", "docker", "docker_sandbox", "facts", "github", "github.events", "host",
+                                                                    "junie", "local", "notify", "notify_email", "pi", "space", "youtrack"))])
 
     def test_notify_on_imports_its_code_only_when_called(self):
         with tempfile.TemporaryDirectory() as d:
@@ -239,8 +295,10 @@ class LazinessTest(unittest.TestCase):
 
     def test_on_imports_what_the_core_calls(self):
         mods = self.imported(FIXTURES / "v2", "defn = definition.load(config.team_root())")
-        self.assertEqual(mods, ["factory_plugins", "factory_plugins.claude", "factory_plugins.codex",  # models.<alias>.harness
-                                "factory_plugins.comments", "factory_plugins.comments.mentions", "factory_plugins.github"])
+        # every known plugin's declaration (`provides` and `aliases` say which plugin a name turns on), no more code
+        # than the core calls: `comments.mentions` (definition.load) and the GitHub `wake` of the compiled triggers
+        self.assertEqual([m for m in mods if m.count(".") > 1], ["factory_plugins.comments.mentions"])
+        self.assertEqual([m for m in mods if m.count(".") == 1], [f"factory_plugins.{p}" for p in sorted(plugins.KNOWN)])
 
     def test_github_declaration_only_until_a_system_is_used(self):
         """#1068: the github plugin is on by default, yet the registry, `gate.plugin_registry()` and importing the

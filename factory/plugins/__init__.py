@@ -12,6 +12,8 @@ one import of its declaration.
   (cached per selection).
 - `owner(key, of)`: the plugin, on or off, that owns a workflow key; `refusal(where, key)` is the one message used
   when it is off.
+- `implied_names(interface)`: {name: plugin} a plugin's `provides` names and `aliases` turn on (no vendor name is
+  written in the core); `event(key)`: the `events` entry of the plugin that owns a workflow key or an event family.
 - `errors(config)`: the `plugins:` list checks of `factory validate`.
 - `impl_error(config, interface, name, where)`: why no selected plugin provides an implementation (a `vcs:` name).
 """
@@ -23,7 +25,7 @@ from functools import lru_cache
 @dataclass(frozen=True)
 class Plugin:
     name: str
-    provides: dict = field(default_factory=dict)  # "tracker"|"vcs"|"surface"|"agent"|"executor"|"notifier" -> {impl: "mod:Class"}
+    provides: dict = field(default_factory=dict)  # "tracker"|"vcs"|"surface"|"agent"|"executor"|"notifier"|"log" -> {impl: "mod:Class"}
     commands: dict = field(default_factory=dict)  # cli word -> "mod:function" (argv) -> exit code
     effects: dict = field(default_factory=dict)  # (kind, target) -> "mod:function"; a target in `triggers` is its own
     guards: dict = field(default_factory=dict)  # guard fact -> "mod:function" (value, facts, tracker, ticket) -> bool
@@ -33,6 +35,15 @@ class Plugin:
     requires: tuple = ()  # plugins turned on with this one
     agent_keys: tuple = ()  # agent settings in factory.yaml that only this plugin reads (comments: mentionable)
     config_keys: tuple = ()  # top-level factory.yaml keys that only this plugin reads (notify: notify)
+    # key -> {"filters": (names...), "wake": "mod:fn", "native": "mod:fn", "errors": "mod:fn"}; the key is a workflow
+    # trigger key (`wake`: fn(key, value, filters, place) -> the compiled event string; `errors`: fn(where, value,
+    # filters) -> [error]) or an event family, the word of an event string before its first `.` (`native`:
+    # fn(event, arg, place) -> {"source", "type", "filters": {...}}); `filters` names the filters the event takes;
+    # `only`: (tracker adapter, its name) when the event fires only for that tracker's tickets; a key `ticket:resolved`
+    # holds the entry of one value of a workflow key
+    events: dict = field(default_factory=dict)
+    aliases: dict = field(default_factory=dict)  # slot -> (names that turn this plugin on besides its `provides` names)
+    loaders: dict = field(default_factory=dict)  # slot -> {impl: "mod:fn"} that builds an implementation from its settings
 
 
 # Every planned plugin (#1064), so a team may list one before its slice lands: a planned plugin with no package yet
@@ -40,15 +51,9 @@ class Plugin:
 KNOWN = {name: f"factory_plugins.{name}" for name in (
     "comments", "notify", "notify_email", "github", "youtrack", "space", "air", "local", "claude", "codex", "junie", "pi",
     "chart", "facts", "host", "docker", "docker_sandbox")}
-# The plugin a system, surface, agent runner or development tool name turns on implicitly (a tool only through `use`).
-IMPLIED = {"tracker": {"github-issues": "github", "github": "github", "youtrack": "youtrack"},
-           "vcs": {"github": "github", "space": "space"},
-           "surface": {"air": "air", "local": "local"},
-           "agent": {"claude": "claude", "claude-code": "claude", "codex": "codex", "junie": "junie", "pi": "pi"},
-           "executor": {"host": "host", "docker": "docker", "docker-sandbox": "docker_sandbox"},
-           "tool": {"chart": "chart", "facts": "facts"}}
 LISTS = ("plugins", "modules")  # `modules:` is the ADR-0025 name of `plugins:`
-CATEGORIES = ("effect", "guard", "trigger", "outcome", "agent", "command", "config")
+CATEGORIES = ("effect", "guard", "trigger", "outcome", "agent", "command", "config")  # "event" keys are asked for by `event`
+SLOTS = ("tracker", "vcs", "surface", "agent", "executor", "notifier", "log", "tool")  # `provides` slots and `aliases` slots
 
 
 def refusal(where, key, plugin=None):
@@ -84,6 +89,7 @@ def keys(plugin):
     out = {("guard", k) for k in plugin.guards} | {("trigger", k) for k in plugin.triggers}
     out |= {("outcome", k) for k in plugin.outcomes} | {("agent", k) for k in plugin.agent_keys}
     out |= {("command", k) for k in plugin.commands} | {("config", k) for k in plugin.config_keys}
+    out |= {("event", k) for k in plugin.events}
     return out | {("effect", kind) for kind, target in plugin.effects if target not in plugin.triggers}
 
 
@@ -105,6 +111,30 @@ def owner(key, of=None):
     """The plugin that owns workflow key `key` in category `of` (any category when None), whether on or off."""
     table = owners()
     return next((table[(c, key)] for c in ([of] if of else CATEGORIES) if (c, key) in table), None)
+
+
+@lru_cache(maxsize=None)
+def _implied_table():
+    out = {}
+    for name in KNOWN:
+        plugin = declaration(name)
+        for slot in SLOTS:
+            for impl in (*(plugin.provides.get(slot) or {}), *plugin.aliases.get(slot, ())):
+                if out.setdefault(slot, {}).setdefault(impl, name) != name:
+                    raise ValueError(f"plugin-clash: {slot} {impl}: provided by {out[slot][impl]} and {name}")
+    return out
+
+
+def implied_names(interface):
+    """{name: plugin} the plugins turn on when a config names `name` as `interface` (a system, surface, agent runner,
+    executor or development tool): each plugin's `provides` names and `aliases`."""
+    return _implied_table().get(interface, {})
+
+
+def event(key):
+    """The `events` entry of the plugin that owns workflow trigger key or event family `key`, else None."""
+    name = owners().get(("event", key))
+    return declaration(name).events[key] if name else None
 
 
 def listed(config):
@@ -144,13 +174,13 @@ def implied(config):
     models = config.get("models")
     names += [("agent", m.get("harness")) for m in (models.values() if isinstance(models, dict) else [])
               if isinstance(m, dict)]
-    return [IMPLIED[i][n] for i, n in names if isinstance(n, str) and n in IMPLIED[i]]
+    return [implied_names(i)[n] for i, n in names if isinstance(n, str) and n in implied_names(i)]
 
 
 def selected(config, use=()):
     """The sorted names of the plugins `config` turns on, every `requires` included. Unknown names are left out
     (`errors` reports them). `use`: (interface, name) pairs a command uses, whose plugins are on for it."""
-    used = [IMPLIED[i][n] for i, n in use if n in IMPLIED.get(i, {})]
+    used = [implied_names(i)[n] for i, n in use if n in implied_names(i)]
     todo = [n for n in [*listed(config), *implied(config), *used] if n in KNOWN]
     out = set()
     while todo:
@@ -180,10 +210,10 @@ def impl_error(config, interface, name, where):
     for a known implementation whose plugin is off, else `unknown-<interface>` naming the known ones."""
     if name in registry(config).impls(interface):  # nothing is imported
         return None
-    if name in IMPLIED.get(interface, {}):
-        return refusal(where, name, IMPLIED[interface][name])
+    if name in implied_names(interface):
+        return refusal(where, name, implied_names(interface)[name])
     return (f"unknown-{interface}: {where}: {name}: no selected plugin provides this {interface} "
-            f"(known: {', '.join(sorted(IMPLIED.get(interface, {})))})")
+            f"(known: {', '.join(sorted(implied_names(interface)))})")
 
 
 class Registry:
@@ -251,5 +281,5 @@ def registry(config, use=()):
 
 def reset():
     """Forget the cached declarations and registries (tests that change KNOWN)."""
-    for cached in (declaration, owners, _registry):
+    for cached in (declaration, owners, _implied_table, _registry):
         cached.cache_clear()

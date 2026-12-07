@@ -250,12 +250,6 @@ def role_skill_entries(role, fetcher=None, cache_dir=None, home=None):
     return entries
 
 
-def role_skill_sources(role, fetcher=None, cache_dir=None, home=None):
-    """Skill directories for `role`: ADR-0021 `factory.yaml` (`defaults.skills` + `roles.<role>.skills`), plus any
-    legacy `roles/<role>/skills.txt` entries, and always the engine's `factory-step`."""
-    return [path for _, path in role_skill_entries(role, fetcher=fetcher, cache_dir=cache_dir, home=home)]
-
-
 def _exclude_in_worktree(run, tree, lines_to_add):
     """Add `lines_to_add` to `tree`'s git `info/exclude` without duplicates."""
     path = sh(run, ["git", "-C", str(tree), "rev-parse", "--git-path", "info/exclude"]).stdout.strip()

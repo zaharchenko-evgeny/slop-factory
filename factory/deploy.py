@@ -145,21 +145,13 @@ def flow_triggers(node: dict) -> str:
     return " or ".join(words) or "manual invocation"
 
 
-def by_filter(by: str, bot_login: str | None) -> dict:
-    """The Air filter of a trigger's `by`: Air filters are positive matches with no NOT (docs/air-events.md), so a
-    person is `sender_type: User`, the factory is its login (or `sender_type: Bot`) and a login is itself."""
-    if by == "human":
-        return {"sender_type": "User"}
-    if by == "factory":
-        return {"sender": bot_login} if bot_login else {"sender_type": "Bot"}
-    return {"sender": by}
-
-
 def native_trigger(text: str, tier: str | None = None, pr_author: str | None = None, focus: str | None = None,
                    repo: str | None = None, repo_tags: tuple = (), bot_login: str | None = None,
-                   schedules: dict | None = None) -> dict | None:
-    """Resolve one trigger string into a surface-neutral native event dict
-    `{"source", "type", "filters": {...}, ...}`, or None for `manual`."""
+                   schedules: dict | None = None, ci_workflow: str | None = None) -> dict | None:
+    """Resolve one trigger string into a surface-neutral native event dict `{"source", "type", "filters": {...},
+    ...}`, or None for `manual` and for an event no plugin owns. The core writes the schedule, webhook and chain
+    events; the plugin that owns the event's family (`Plugin.events[family]["native"]`) writes the others. Validate
+    and deploy share this compiler, and a surface's `trigger(native)` is the only place that knows its trigger shape."""
     event, _, arg = str(text).partition(" ")
     if event == "manual":
         return None
@@ -171,51 +163,12 @@ def native_trigger(text: str, tier: str | None = None, pr_author: str | None = N
         return {"source": "webhook", "type": "webhook", "filters": {}, "name": arg}
     if event == "chain":  # ADR-0030: factory-native chain event
         return {"source": "factory", "type": "after", "filters": {}, "node": arg}
-    arg = arg.replace("<tier>", tier or "")
-    arg = arg.replace("<focus>", focus or "")
-    if event.startswith("youtrack."):  # the filter value is case-sensitive: pass it through unchanged
-        kind = event.partition(".")[2]
-        if repo and arg in repo_tags:  # a per-repository stage tag: only this repository's node listens to it
-            arg = f"{arg}-{repo}"
-        if kind in ("tagAdded", "tagRemoved"):
-            return {"source": "youtrack", "type": "issueUpdated", "filters": {kind: arg} if arg else {}}
-        if kind == "fieldChanged":
-            name, _, value = arg.partition("=")
-            return {"source": "youtrack", "type": "issueUpdated", "filters": {name: value}}
-        return {"source": "youtrack", "type": kind, "filters": {}}
-    arg, words = definition.split_filters(f"{event} {arg}" if arg else event)
-    arg = arg.partition(" ")[2]
-    wanted = dict(w.partition("=")[::2] for w in words)
-    if event == "workflow_run":  # ADR-0021 `ci: failed`: Air fires only on a failed run (AIRA-725)
-        return {"source": "github", "type": "workflow_run.failed", "filters": {"workflow_name": arg}}
-    if event == "workflow_run.completed":  # `ci: green`: a completed run that passed (docs/air-events.md)
-        return {"source": "github", "type": "workflow_run.completed",
-                "filters": {"workflow_name": arg, "conclusion": "success"}}
-    if event == "check_suite.completed":
-        return {"source": "github", "type": "check_suite.completed", "filters": {"conclusion": "success"}}
-    labeled = event.startswith("issues.") or event.startswith("pull_request.labeled")
-    filters = {"label": arg} if labeled and arg else {}
-    if event == "push":
-        filters = {"branch": arg}
-    if pr_author and event.startswith("pull_request"):
-        filters["pr_author"] = pr_author
-    if "pr_author" in wanted:
-        filters["pr_author"] = wanted["pr_author"]
-    if "by" in wanted:
-        filters.update(by_filter(wanted["by"], bot_login))
-    if "state" in wanted:
-        filters["review_state"] = wanted["state"]
-    if "label" in wanted:
-        filters["label"] = wanted["label"]
-    return {"source": "github", "type": event, "filters": filters}
-
-
-def trigger(text: str, tier: str | None, pr_author: str | None = None, focus: str | None = None,
-            repo: str | None = None, repo_tags: tuple = (), bot_login: str | None = None) -> dict:
-    """`issues.labeled factory:ready` → an EVENT trigger of create_automation (air-automations). `k=v` words after
-    the event (`pull_request.synchronize by=human`) are the trigger's filters (docs/air-events.md)."""
-    from factory_plugins.air.surface import AirSurface
-    return AirSurface().trigger(native_trigger(text, tier, pr_author, focus, repo, repo_tags, bot_login))
+    spec = plugins.event(event.partition(".")[0])
+    if spec is None or "native" not in spec:
+        return None
+    arg = arg.replace("<tier>", tier or "").replace("<focus>", focus or "")
+    return plugins.load(spec["native"])(event, arg, {"pr_author": pr_author, "repo": repo, "repo_tags": repo_tags,
+                                                     "bot_login": bot_login, "ci_workflow": ci_workflow})
 
 
 def repository(r: dict) -> dict:
@@ -702,11 +655,8 @@ def _unsupported_trigger_reason(native: dict | None, stype: str) -> str:
         return f"webhook triggers are not supported by surface {stype}"
     if source == "schedule":
         return f"schedule trigger is not supported by surface {stype}"
-    if filters and source == "github" and event_type in (
-            "issues.labeled", "pull_request.labeled", "pull_request.merged", "pull_request.synchronize", "issues.closed"):
-        extra = sorted(k for k in filters if not (event_type in ("issues.labeled", "pull_request.labeled") and k == "label"))
-        if extra:
-            return f"filters {', '.join(extra)} are not supported by surface {stype}"
+    if filters:
+        return f"{source} event {event_type} with filters {', '.join(sorted(filters))} is not supported by surface {stype}"
     return f"{source} event {event_type} is not supported by surface {stype}"
 
 
@@ -767,13 +717,9 @@ def _surface_errors(nodes: dict, config: dict, defn: dict | None) -> list[str]:
                 for t in n.get("triggers") or []:
                     if str(t) == "manual":
                         continue
-                    resolved = t
-                    if not str(t).startswith(("schedule ", "webhook ")):
-                        if ev_fn:
-                            resolved = ev_fn(resolved)
-                        if str(resolved).startswith("workflow_run ") and c_ci:
-                            resolved = f"workflow_run {c_ci}"
-                    native = native_trigger(resolved, tier_arg, None, focus, None, repo_tags, bot, schedules=scheds)
+                    resolved = ev_fn(t) if ev_fn else t
+                    native = native_trigger(resolved, tier_arg, None, focus, None, repo_tags, bot, schedules=scheds,
+                                            ci_workflow=c_ci)
                     if native is not None and c_filters:
                         more = c_filters.get(native.get("source")) or {}
                         if more:
@@ -899,7 +845,7 @@ def main(argv: list[str]) -> int:
     argv = config_mod.pop_team(argv)
     names = None
     for flag in ("--surface", "--target"):  # `--target` is the deprecated name of `--surface`
-        if argv[:1] == [flag] and len(argv) > 1 and (flag == "--surface" or argv[1] in plugins.IMPLIED["surface"]
+        if argv[:1] == [flag] and len(argv) > 1 and (flag == "--surface" or argv[1] in plugins.implied_names("surface")
                                                       or "," in argv[1]):
             names, argv = argv[1].split(","), argv[2:]
             break
@@ -911,7 +857,7 @@ def main(argv: list[str]) -> int:
         except (Exception, SystemExit):  # the surface's own deploy reports it, as before
             config = {}
         names = surfaces.selected(config) or ["air"]
-    if len(names) > 1 or names[0] not in plugins.IMPLIED["surface"]:
+    if len(names) > 1 or names[0] not in plugins.implied_names("surface"):
         try:
             config = config_mod.load()
         except (Exception, SystemExit):

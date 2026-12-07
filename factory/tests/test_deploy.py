@@ -74,6 +74,12 @@ def definition_plan(edit_factory=None, edit_workflow=None, source="fixtures/slop
             cfg.set_team(before)
 
 
+def air_trigger(text, tier=None, **place):
+    """The Air trigger of a trigger string: the shared native compiler, then the Air surface's `trigger()`."""
+    from factory_plugins.air.surface import AirSurface
+    return AirSurface().trigger(deploy.native_trigger(text, tier, **place))
+
+
 def plan_labels(plan):
     """Every label of a plan's `label_plan`, in any repository."""
     return sorted({x for labels in plan["label_plan"].values() for x in labels})
@@ -894,6 +900,78 @@ class BackendTest(unittest.TestCase):
             self.assertEqual(air.Backend().base_url, air.Backend.API_BASE_URL)
 
 
+class NativeTriggerVocabularyTest(unittest.TestCase):
+    """Open-plugins slice 2: the plugins' `events` compile a trigger string into one native event dict; the core adds
+    only schedule, webhook and chain."""
+
+    def native(self, text, **place):
+        return deploy.native_trigger(text, **place)
+
+    def test_core_events_name_no_vendor(self):
+        self.assertIsNone(self.native("manual"))
+        self.assertEqual(self.native("schedule nightly", schedules={"nightly": {"cron": "0 2 * * *"}}),
+                         {"source": "schedule", "type": "cron", "filters": {}, "name": "nightly", "cron": "0 2 * * *", "timezone": "UTC"})
+        self.assertEqual(self.native("webhook ci"), {"source": "webhook", "type": "webhook", "filters": {}, "name": "ci"})
+        self.assertEqual(self.native("chain review-low"), {"source": "factory", "type": "after", "filters": {}, "node": "review-low"})
+        self.assertIsNone(self.native("nobody.heard"))
+
+    def test_tier_and_focus_expand_in_the_argument(self):
+        self.assertEqual(self.native("issues.labeled factory:implement-<tier>", tier="medium")["filters"],
+                         {"label": "factory:implement-medium"})
+        self.assertEqual(self.native("pull_request.labeled review:<focus>", focus="Behaviour")["filters"],
+                         {"label": "review:Behaviour"})  # the case is kept
+        self.assertEqual(self.native("youtrack.tagAdded factory:implement-<tier>", tier="small")["filters"],
+                         {"tagAdded": "factory:implement-small"})
+
+    def test_by_human_factory_and_a_login(self):
+        rows = [("human", None, {"sender_type": "User"}), ("factory", None, {"sender_type": "Bot"}),
+                ("factory", "air[bot]", {"sender": "air[bot]"}), ("octocat", "air[bot]", {"sender": "octocat"})]
+        for by, bot, want in rows:
+            with self.subTest(by=by, bot=bot):
+                self.assertEqual(self.native(f"pull_request.synchronize by={by}", bot_login=bot)["filters"], want)
+
+    def test_review_state_pr_author_and_label_filters(self):
+        got = self.native("pull_request_review.submitted state=approved pr_author=air[bot]")
+        self.assertEqual(got, {"source": "github", "type": "pull_request_review.submitted",
+                               "filters": {"pr_author": "air[bot]", "review_state": "approved"}})
+        self.assertEqual(self.native("pull_request.opened", pr_author="air[bot]")["filters"], {"pr_author": "air[bot]"})
+        self.assertEqual(self.native("issue_comment.created", pr_author="air[bot]")["filters"], {})  # not a pull_request event
+        self.assertEqual(self.native("issues.closed label=risk:low")["filters"], {"label": "risk:low"})
+        self.assertEqual(self.native("push main by=human"), {"source": "github", "type": "push",
+                                                            "filters": {"branch": "main", "sender_type": "User"}})
+
+    def test_ci_events_workflow_run_and_check_suite(self):
+        self.assertEqual(self.native("workflow_run quality-gates"),
+                         {"source": "github", "type": "workflow_run.failed", "filters": {"workflow_name": "quality-gates"}})
+        self.assertEqual(self.native("workflow_run quality-gates", ci_workflow="env-ci")["filters"], {"workflow_name": "env-ci"})
+        self.assertEqual(self.native("workflow_run.completed quality-gates"),
+                         {"source": "github", "type": "workflow_run.completed",
+                          "filters": {"workflow_name": "quality-gates", "conclusion": "success"}})
+        self.assertEqual(self.native("check_suite.completed"),
+                         {"source": "github", "type": "check_suite.completed", "filters": {"conclusion": "success"}})
+
+    def test_youtrack_events_and_the_per_repository_tag(self):
+        self.assertEqual(self.native("youtrack.fieldChanged State=In Progress")["filters"], {"State": "In Progress"})
+        self.assertEqual(self.native("youtrack.tagAdded factory:ready", repo="web", repo_tags=("factory:ready",)),
+                         {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready-web"}})
+        self.assertEqual(self.native("youtrack.tagAdded factory:ready", repo="web")["filters"], {"tagAdded": "factory:ready"})
+        self.assertEqual(self.native("youtrack.issueResolved"), {"source": "youtrack", "type": "issueResolved", "filters": {}})
+
+    def test_the_workflow_keys_compile_to_event_strings_in_the_plugins(self):
+        rows = [({"stage": "ready"}, "issues.labeled factory:ready"),
+                ({"label": "risk:low", "by": "human"}, "pull_request.labeled risk:low by=human"),
+                ({"label": "x"}, "issues.labeled x"),
+                ({"ci": "failed"}, "workflow_run gates"), ({"ci": "green"}, "workflow_run.completed gates"),
+                ({"ci": "checks_green"}, "check_suite.completed"),
+                ({"push": "main", "by": "factory"}, "push main by=factory"),
+                ({"pr": "reviewed", "state": "approved"}, "pull_request_review.submitted state=approved"),
+                ({"ticket": "closed"}, "issues.closed"),
+                ({"field": {"name": "State", "value": "Fixed"}}, "youtrack.fieldChanged State=Fixed")]
+        for trig, want in rows:
+            with self.subTest(trigger=trig):
+                self.assertEqual(definition._trigger(trig, "n", "factory:", ["risk:low"], {}, {"ci": {"workflow": "gates"}}), want)
+
+
 class ProjectPlanTest(unittest.TestCase):
     def test_slop_plan_deploys_the_team_workflow(self):
         """Slop factory's definition (fixtures/slop) deploys every node of its own workflow, on their schedules,
@@ -1097,7 +1175,7 @@ class ProjectPlanTest(unittest.TestCase):
         self.assertIn({"triggerType": "EVENT", "source": "youtrack", "eventType": "issueUpdated",
                        "filters": {"tagAdded": "factory:implement-medium"}}, a["implement-medium"]["triggers"])
         self.assertEqual({t["source"] for t in a["fix"]["triggers"]}, {"github"})
-        self.assertEqual(deploy.trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
+        self.assertEqual(air_trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
 
     def test_pr_trigger_by_human_compiles_to_an_air_filter_that_skips_the_factory(self):
         """Triggers A: `{ pr: pushed, by: human }` reaches the Air plan as a user-only filter; the bot's push does not match."""
@@ -1120,7 +1198,7 @@ class ProjectPlanTest(unittest.TestCase):
                 ("issues.labeled factory:ready", {"label": "factory:ready"})]
         for text, want in rows:
             with self.subTest(text=text):
-                self.assertEqual(deploy.trigger(text, None)["filters"], want)
+                self.assertEqual(air_trigger(text, None)["filters"], want)
 
     def test_new_pr_events_and_filters_compile_to_the_catalog_event_types(self):
         """Every row of docs/air-events.md: the workflow trigger, its engine event string and its Air trigger."""
@@ -1191,7 +1269,7 @@ class ProjectPlanTest(unittest.TestCase):
 
     def test_chain_trigger_renders_the_air_automation_event(self):
         """ADR-0030: `after: <node>` is Air's `automation.finished` event on the receiver; the id is a deploy fact."""
-        self.assertEqual(deploy.trigger("chain review-low", None),
+        self.assertEqual(air_trigger("chain review-low", None),
                          {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
                           "filters": {}, "after": "review-low"})
 
@@ -1205,9 +1283,9 @@ class ProjectPlanTest(unittest.TestCase):
                          "--branch <the branch the run that woke this one pushed>")
 
     def test_trigger_text_filters_only_apply_to_github_events(self):
-        self.assertEqual(deploy.trigger("pull_request.synchronize by=factory", None)["filters"], {"sender_type": "Bot"})
-        self.assertEqual(deploy.trigger("pull_request.synchronize", None)["filters"], {})
-        self.assertEqual(deploy.trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
+        self.assertEqual(air_trigger("pull_request.synchronize by=factory", None)["filters"], {"sender_type": "Bot"})
+        self.assertEqual(air_trigger("pull_request.synchronize", None)["filters"], {})
+        self.assertEqual(air_trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
 
     def test_youtrack_stage_tag_is_per_repository_and_only_that_node_listens(self):
         """#896: with `tracker.repository_field`, `implement api` listens to `factory:ready-api`, `implement web` to `-web`."""

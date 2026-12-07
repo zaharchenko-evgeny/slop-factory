@@ -147,12 +147,10 @@ def plan_air(nodes: dict, config: dict) -> dict:
             for t in n["triggers"]:
                 if str(t) == "manual":
                     continue
-                if not str(t).startswith(("schedule ", "webhook ")):
-                    t = (copy_ or {}).get("event")(t) if (copy_ or {}).get("event") else t  # ADR-0027: the copy's tracker
-                    if str(t).startswith("workflow_run ") and (copy_ or {}).get("ci"):
-                        t = f"workflow_run {copy_['ci']}"  # #1259: the CI of the copy's own environment
+                t = (copy_ or {}).get("event")(t) if (copy_ or {}).get("event") else t  # ADR-0027: the copy's tracker
                 native = core.native_trigger(t, None, bot if aname.startswith(core.BOT_FILTERED) else None, None,
-                                             scope["name"] if scope else None, repo_tags, bot, schedules=scheds)
+                                             scope["name"] if scope else None, repo_tags, bot, schedules=scheds,
+                                             ci_workflow=(copy_ or {}).get("ci"))  # #1259: the CI of the copy's own environment
                 if project:
                     native = core.scope_filter(native, trackers[project])
                 more = {**narrow.get(native.get("source"), {}),
