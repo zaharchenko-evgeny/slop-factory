@@ -696,6 +696,7 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
         log_path.write_text("\n".join(log_header) + "\n")
         box_paths = _box_paths(ex, handle, env)
         env["FACTORY_TEAM"] = box_paths["team"]
+        env["FACTORY_STATE_DIR"] = f"{box_paths['work']}/{ticket}/.factory-run"  # beside the checkouts, not in one
 
         def box(argv, cwd=None, extra_env=None, **kw):
             return ex.exec(handle, argv, cwd=cwd, env={**env, **(extra_env or {})}, **kw)
@@ -859,7 +860,7 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
             _ACTIVE_HANDLES.pop(rid, None)
         try:
             runs.mkdir(parents=True, exist_ok=True)
-            ex.collect(handle, [f"{box_paths['work']}/{ticket}/{primary}/.factory"], runs)
+            ex.collect(handle, [f"{box_paths['work']}/{ticket}/.factory-run"], runs)
         finally:
             ex.teardown(handle)
 
