@@ -33,6 +33,7 @@ PLUGIN = Plugin(
     commands={"ci-sync": "factory_plugins.github.ci_sync:command"},
     hooks={"reconcile.passes": "factory_plugins.github.ci_sync:reconcile_pass",
            "reconcile.heartbeat": "factory_plugins.github.ci_sync:reconcile_heartbeat",
+           "config.tracker_errors": "factory_plugins.github.contract:tracker_errors",
            "deploy.labels": "factory_plugins.github.provision:reconcile",
            "deploy.provision": "factory_plugins.github.provision:provision",
            "deploy.run": "factory_plugins.github.provision:write_run",

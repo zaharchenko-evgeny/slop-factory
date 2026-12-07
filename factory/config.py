@@ -2,8 +2,10 @@
 
 ENGINE_ROOT holds the engine and its template; TEAM_ROOT holds all runtime roles, skills, and project configuration.
 """
+import inspect
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -140,6 +142,59 @@ def vcs(cfg, env=None):
     return own
 
 
+# The keys of a `tracker:` / `vcs:` block that belong to the adapter (its `settings`); every other key is the engine's
+# (`adapter`, `label_prefix`, `factory_tickets`, the stages and commands) and survives a switch of adapter.
+ADAPTER_SETTINGS = ("repository", "url", "project", "token_env", "done_state", "repository_field", "bot_logins", "scope",
+                    "repositories", "projects", "state_mirror", "state_mirror_field", "state_rules")
+
+
+def split_block(block):
+    """(engine keys, adapter settings) of a `tracker:` or `vcs:` block."""
+    block = block if isinstance(block, dict) else {}
+    return ({k: v for k, v in block.items() if k not in ADAPTER_SETTINGS},
+            {k: v for k, v in block.items() if k in ADAPTER_SETTINGS})
+
+
+def carried(block):
+    """The keys of `block` that stay when a narrower block names another adapter: the engine's, but not `adapter`."""
+    return {k: v for k, v in split_block(block)[0].items() if k != "adapter"}
+
+
+@dataclass(frozen=True)
+class Context:
+    """What a plugin loader may read besides its settings: the `instance` being built (its name in error lines), the
+    environment `copy`, the team `root`, and `secret(name)`. Secrets stay references (`token_env: NAME`) in the
+    settings and are looked up here, at run time."""
+    instance: str = ""
+    copy: dict | None = None
+    root: Path | None = None
+
+    def secret(self, name):
+        return os.environ.get(name)
+
+
+def load_plugin_config(plugin, slot, name, raw, ctx):
+    """The implementation `name` of `slot` that `plugin` provides, built from its settings `raw`, or the list of its
+    `bad-setting` / `missing-setting` lines. The plugin's own loader (`plugin.loaders[slot][name]`: `fn(raw, ctx)`)
+    decides when it declares one; else `raw` maps by name onto the constructor (or dataclass) fields."""
+    where = ctx.instance or name
+    if not isinstance(raw, dict):
+        return [f"bad-setting: {where}: settings are a mapping"]
+    if spec := (plugin.loaders.get(slot) or {}).get(name):
+        return plugins.load(spec)(raw, ctx)
+    spec = (plugin.provides.get(slot) or {}).get(name)
+    if not spec:
+        return [f"bad-setting: {where}: plugin {plugin.name} provides no {slot} {name}"]
+    cls = plugins.load(spec)
+    fields = {k: p for k, p in inspect.signature(cls).parameters.items()
+              if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)}
+    open_ended = any(p.kind == p.VAR_KEYWORD for p in inspect.signature(cls).parameters.values())
+    errs = [f"bad-setting: {where}.{k}: {name} has no such setting" for k in raw if k not in fields and not open_ended]
+    errs += [f"missing-setting: {where}.{k}: {name} needs it" for k, p in fields.items()
+             if p.default is p.empty and k not in raw]
+    return errs or cls(**raw)
+
+
 def _check(schema, value, where, errs, root_schema=None):
     root_schema = schema if root_schema is None else root_schema
     if "$ref" in schema:
@@ -187,16 +242,14 @@ def _check(schema, value, where, errs, root_schema=None):
 
 
 def tracker_errors(descriptor, where):
-    """Cross-field errors of `tracker` the schema cannot say: a youtrack tracker names its url and project and needs
-    `vcs.repository` (alias `code_host.repository`) for the pull requests; a github-issues tracker needs `repository`."""
+    """Cross-field errors of `tracker` the schema cannot say: the `config.tracker_errors` hook of the plugin of its
+    adapter answers (youtrack: `url`, `project` and `vcs.repository`; github-issues: `repository`)."""
     t = descriptor.get("tracker") if isinstance(descriptor, dict) else None
     if not isinstance(t, dict):
         return []
     for fn in plugins.registry(descriptor).hook("config.tracker_errors"):
         if (found := fn(descriptor, t, where)) is not None:
             return found
-    if t.get("adapter") == "github-issues" and "repository" not in t:
-        return [f"{where}.tracker.repository: required with adapter github-issues"]
     return []
 
 
