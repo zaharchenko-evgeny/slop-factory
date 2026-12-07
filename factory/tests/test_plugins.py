@@ -5,6 +5,7 @@
 # ///
 """Tests for the plugin registry (ADR-0026): selection, `requires`, ownership, laziness and the module-off format.
 Run: uv run factory/tests/test_plugins.py"""
+import importlib.metadata
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,10 +103,11 @@ class SelectionTest(FakePlugins):
         self.assertLessEqual({"aa", "bb", "cc"}, set(plugins.selected({"plugins": ["aa"]})))
         self.assertNotIn("aa", plugins.selected({"plugins": ["bb"]}))
 
-    def test_a_requires_outside_the_discovered_is_a_registry_error(self):
+    def test_a_requires_outside_the_discovered_breaks_only_the_team_that_selects_it(self):
         self.plugin("aa", "requires=('zz',)")
+        self.assertEqual(plugins.selected({}), ("github",))
         with self.assertRaisesRegex(ValueError, "aa: requires unknown plugin zz"):
-            plugins.owners()
+            plugins.selected({"plugins": ["aa"]})
 
 
 class AliasesAndEventsTest(FakePlugins):
@@ -147,10 +150,18 @@ class AliasesAndEventsTest(FakePlugins):
         self.assertIsNone(plugins.event("schedule"))  # the core's own events have no plugin
         self.assertIsNone(plugins.owner("pr"))  # an event key is not a guard, effect or trigger key
 
-    def test_two_plugins_cannot_own_one_event(self):
-        self.plugin("aa", 'events={"pr": {"filters": ()}}')
-        with self.assertRaisesRegex(ValueError, "plugin-clash: event pr: owned by github and aa"):
-            plugins.owners()
+    def test_a_second_plugin_declaring_a_contract_event_breaks_nothing(self):
+        """`pr` is a contract event (ADR-0031 section 5): installing another plugin that declares it is no collision."""
+        self.plugin("aa", 'events={"pr": {"filters": ("by",)}}')
+        self.assertEqual(plugins.discovered()["aa"], "fakeplug.aa:PLUGIN")
+        plugins.owners(); plugins.registry({}); plugins.registry({"plugins": ["aa", "comments"]})
+        self.assertEqual(plugins.event_owner("pr"), "github")  # the engine's own plugin first
+        self.assertEqual(plugins.event("pr")["filters"], ("by", "state", "pr_author", "label"))
+        self.assertEqual(plugins.event_owner("pr", preferred=("aa",)), "aa")
+        self.assertEqual(plugins.registry({"plugins": ["aa"]}).event_owner("pr"), "aa")  # the selected plugins first
+        self.assertEqual(plugins.registry({}).event_owner("pr"), "github")
+        self.assertEqual(plugins.registry({"plugins": ["aa"]}).event_owner("pr", preferred=("github",)), "github")
+        self.assertIsNone(plugins.event_owner("schedule"))
 
     def test_a_plugin_event_reaches_the_native_compiler(self):
         self.plugin("chat", 'events={"chat": {"native": "fakeplug.chat.impl:native"}}', """
@@ -161,6 +172,22 @@ class AliasesAndEventsTest(FakePlugins):
         self.assertEqual(deploy.native_trigger("chat.message general"),
                          {"source": "chat", "type": "chat.message", "filters": {"room": "general"}})
         self.assertIsNone(deploy.native_trigger("nobody.heard"))  # no plugin owns the family: unbound
+
+
+class EntryPointsTest(unittest.TestCase):
+    """The checkout's pyproject.toml only fills in the names the installed metadata lacks."""
+
+    def test_the_fallback_never_duplicates_an_installed_name(self):
+        metadata = [SimpleNamespace(name="github", value="factory_plugins.github:PLUGIN"),
+                    SimpleNamespace(name="chat", value="chatpkg:PLUGIN")]
+        with patch.object(importlib.metadata, "entry_points", lambda group: metadata):
+            found = plugins._entry_points()
+        names = [n for n, _ in found]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertLessEqual({"github", "chat", "comments", "youtrack"}, set(names))
+        metadata[0].value = "elsewhere:PLUGIN"  # the installed metadata wins over the checkout's
+        with patch.object(importlib.metadata, "entry_points", lambda group: metadata):
+            self.assertEqual(dict(plugins._entry_points())["github"], "elsewhere:PLUGIN")
 
 
 class OwnershipTest(FakePlugins):
@@ -176,10 +203,12 @@ class OwnershipTest(FakePlugins):
         self.assertEqual({plugins.owner("notify", of) for of in ("effect", "command", "config")}, {"notify"})
         self.assertIsNone(plugins.owner("notify", "agent"))  # an agent or node may be called `notify`
 
-    def test_a_key_with_two_owners_is_a_registry_error(self):
+    def test_a_key_with_two_active_owners_is_a_registry_error_for_that_team_only(self):
         self.plugin("aa", "guards={'mention': 'x:y'}")
-        with self.assertRaisesRegex(ValueError, "plugin-clash: guard mention: owned by comments and aa"):
-            plugins.owners()
+        self.assertEqual(plugins.owner("mention", "guard"), "comments")  # off, both: the engine's plugin holds the key
+        plugins.registry({}); plugins.registry({"plugins": ["aa"]}); plugins.registry({"plugins": ["comments"]})
+        with self.assertRaisesRegex(ValueError, "plugin-clash: guard mention: owned by aa and comments"):
+            plugins.registry({"plugins": ["comments", "aa"]})
 
     def test_the_one_module_off_format(self):
         self.assertEqual(plugins.refusal("nodes.comment.route", "route"),

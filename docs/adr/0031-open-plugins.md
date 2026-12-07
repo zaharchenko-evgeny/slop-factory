@@ -14,7 +14,8 @@ list needs a rule for what the engine may import: a ticket or pull-request check
 1. **Discovery is package metadata.** A plugin registers its declaration under the entry point group
    `slop_factory.plugins`: `name = "package.module:PLUGIN"`. The engine's own plugins are registered the same way in
    `pyproject.toml`. Discovery reads the metadata of the engine environment, and the engine checkout's
-   `pyproject.toml` when it lists a plugin the installed metadata does not yet; it imports nothing.
+   `pyproject.toml` for the names the installed metadata does not list yet (the metadata wins for a name both list); it
+   imports nothing.
    `plugins.KNOWN` and the planned-plugin fallback are gone. Two entry points of one name are `duplicate-plugin`.
 2. **Trust is installation.** What the operator installed in the engine environment is trusted. There is no
    `trusted_plugins:` list: anyone who can edit `workflow.yaml` can edit `factory.yaml`, so a list there protects
@@ -24,20 +25,29 @@ list needs a rule for what the engine may import: a ticket or pull-request check
 3. **Origin check.** Before a declaration or any handler (`plugins.load`) is imported, its module file is found with
    `importlib.util.find_spec` without importing it (the top package first, because finding a submodule imports its
    parents). The file must lie inside the environment's site-packages (`purelib`, `platlib`) or the engine's main
-   worktree, the tree the core itself was loaded from (ADR-0026 decision 2). A `PYTHONPATH` entry or a checkout is
+   worktree, the tree the core itself was loaded from (the rule ADR-0026 decision 2 set, kept here). A `PYTHONPATH` entry or a checkout is
    refused: `untrusted-plugin: <name>: <path>`, raised before any of its code runs.
 4. **Activation is unchanged.** A plugin is on when `plugins:` (alias `modules:`) lists it, when a system, surface,
    agent runner or executor the config names is one of its `provides` names or `aliases`, when a command uses it, or
-   when an active plugin `requires` it, closed. An unknown name is `unknown-plugin`. A plugin that is off is never
-   asked for code. Ownership and implied-name tables need every trusted plugin's declaration, so an off plugin
-   still costs one import of its declaration, as in ADR-0026.
+   when an active plugin `requires` it, closed. An unknown name is `unknown-plugin`; a `requires` outside the
+   discovered plugins fails only the team that turns the requiring plugin on. A plugin that is off is never asked for
+   code: only the active plugins' handlers, hooks, implementations (a `log:` sink, a `systems:` instance) and
+   commands are imported, each through `plugins.load` and its origin check. The implied-name table and the event
+   lookup read every trusted plugin's declaration, so an off plugin still costs one import of its declaration, as in
+   ADR-0026. `factory validate` binds a `systems:` instance's settings to its constructor's signature and does not
+   run the constructor.
 5. **Collisions.** Two plugins of one name are `duplicate-plugin`. Two plugins that provide or alias one
-   (slot, name), such as two `tracker: youtrack`, are `plugin-clash`, as are two owners of one key. Two plugins that
-   implement the same contract operation are not a collision.
+   (slot, name), such as two `tracker: youtrack`, are `plugin-clash`. Two active plugins that own one guard, trigger,
+   outcome, effect, command, agent or config key are `plugin-clash` when the team's registry is built; an installed
+   plugin that is off never breaks another team. Two plugins that implement the same contract operation, or declare
+   the same event key (`pr`, `ticket`, `stage`, `label`, `ci`, `push`), are not a collision: `event_owner(key,
+   preferred)` takes the caller's preferred plugins first (the bind check prefers the copy's tracker and vcs; a
+   registry prefers its selected plugins), else the engine's own plugin, then by name.
 6. **Canonical trigger names** (amends ADR-0028). The canonical names are the contract's workflow keys: `stage`,
    `label`, `pr`, `ci`, `ticket`, `push`, `field`, `schedule`, `webhook`, `after`. GitHub event names
    (`issues.labeled`, `pull_request.synchronize`) live only in the github plugin, which maps its events to the
-   contract names. ADR-0028's guarantees and `system_contract.py` stay.
+   contract names. The core still normalizes the workflow's own trigger spellings and the trigger keys it names above;
+   it asks the plugins only for provider events and filters. ADR-0028's guarantees and `system_contract.py` stay.
 
 ## Consequences
 

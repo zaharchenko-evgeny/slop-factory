@@ -106,6 +106,20 @@ class EngineAndAdapterKeysTest(WiringTest):
         engine, settings = config.split_block({"adapter": "space", "repository": "p/r", "token_env": "SPACE_TOKEN"})
         self.assertEqual((engine, settings), ({"adapter": "space"}, {"repository": "p/r", "token_env": "SPACE_TOKEN"}))
 
+    def test_any_key_the_engine_does_not_own_is_an_adapter_setting(self):
+        block = {"adapter": "x", "label_prefix": "t:", "repository_scopes": {"a": 1}, "my_plugin_key": True, "stages": {}}
+        self.assertEqual(config.split_block(block)[0], {"adapter": "x", "label_prefix": "t:", "stages": {}})
+        self.assertEqual(sorted(config.split_block(block)[1]), ["my_plugin_key", "repository_scopes"])
+        self.assertEqual(config.carried(block), {"label_prefix": "t:", "stages": {}})
+        self.assertEqual(config.split_block({"adapter": "x", "label_prefix": "t:"}, "vcs"),
+                         ({"adapter": "x"}, {"label_prefix": "t:"}))
+
+    def test_a_third_party_setting_does_not_survive_an_adapter_switch(self):
+        self.edit("factory.yaml", lambda f: f.update(tracker={**YOUTRACK, "my_plugin_key": 1}))
+        self.envs(engine=[(MAIN, {"write": True, "tracker": {"adapter": "github-issues"}})])
+        (main,) = definition.repositories(self.defn(), "engine")
+        self.assertNotIn("my_plugin_key", main["tracker"])
+
     def test_carried_keys_are_the_engine_ones_without_the_adapter(self):
         self.assertEqual(config.carried(YOUTRACK), {"label_prefix": "team:", "factory_tickets": "team"})
         self.assertEqual(config.carried(None), {})
@@ -136,6 +150,18 @@ class EngineAndAdapterKeysTest(WiringTest):
         self.assertEqual(calls, ["close", "stage"])
 
 
+class ProjectCheckPluginsTest(WiringTest):
+    def test_the_schema_accepts_any_plugin_name_and_plugins_errors_rejects_the_unknown(self):
+        import project
+        descriptor = definition.to_project(self.defn())[0]
+        for names in (["chart", "facts", "jsonl"], ["comments", "custom"]):
+            with self.subTest(names=names):
+                self.assertEqual(project.check({**descriptor, "plugins": names, "modules": names}), [])
+        self.plugin("custom", "")
+        self.assertEqual(plugins.errors({"plugins": ["chart", "facts", "jsonl", "custom"]}), [])
+        self.assertEqual(plugins.errors({"plugins": ["nope"]}), ["unknown-plugin: plugins: nope"])
+
+
 class PluginLoaderTest(WiringTest):
     def mail(self):
         self.plugin("mail", "provides={'notifier': {'mail': 'fakeplug.mail.impl:Mail'}}", MAIL)
@@ -147,6 +173,24 @@ class PluginLoaderTest(WiringTest):
     def test_the_default_loader_maps_yaml_keys_onto_the_constructor_fields(self):
         got = self.load(self.mail(), "mail", {"channel": "#factory", "retries": 5})
         self.assertEqual((got.channel, got.retries, got.token_env), ("#factory", 5, "MAIL_TOKEN"))
+
+    def test_validation_binds_the_settings_and_never_runs_the_constructor(self):
+        self.plugin("boom", "provides={'notifier': {'boom': 'fakeplug.boom.impl:Boom'}}", """
+            class Boom:
+                def __init__(self, level="low"):
+                    raise RuntimeError("constructor ran")
+            """)
+        boom = plugins.declaration("boom")
+        check = lambda raw: config.load_plugin_config(boom, "notifier", "boom", raw, config.Context(instance="chat"), build=False)
+        self.assertEqual(check({"level": "high"}), [])
+        self.assertEqual(check({"color": "red"}), ["bad-setting: chat.color: boom has no such setting"])
+        with self.assertRaisesRegex(RuntimeError, "constructor ran"):
+            self.load(boom, "boom", {"level": "high"})  # building runs it
+        self.assertEqual(self.wire_errors({"chat": {"use": "boom", "level": "high"}}), [])
+
+    def wire_errors(self, systems):
+        self.edit("factory.yaml", lambda f: f.update(plugins=["boom"], systems=systems))
+        return [e for e in definition.errors(self.defn()) if "chat" in e]
 
     def test_an_unknown_key_is_a_bad_setting(self):
         self.assertEqual(self.load(self.mail(), "mail", {"channel": "#f", "color": "red"}),

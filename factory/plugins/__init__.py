@@ -15,7 +15,8 @@ one import of its declaration.
   agent runner, `chart` the chart tool), and every `requires`, closed.
 - `registry(config, use)`: the selection's effects, guards, triggers, outcomes, hooks, implementations and commands
   (cached per selection).
-- `owner(key, of)`: the plugin, on or off, that owns a workflow key; `refusal(where, key)` is the one message used
+- `owner(key, of)`: the plugin, on or off, that owns a workflow key (two active owners are `plugin-clash`, checked when
+  a registry is built; `event_owner(key, preferred)`: events may be declared by several plugins); `refusal(where, key)` is the one message used
   when it is off.
 - `implied_names(interface)`: {name: plugin} a plugin's `provides` names and `aliases` turn on (no vendor name is
   written in the core); `event(key)`: the `events` entry of the plugin that owns a workflow key or an event family.
@@ -102,13 +103,14 @@ def load(spec):
 def _entry_points():
     """[(name, "module:PLUGIN")] the installed distributions register, and this checkout's pyproject.toml (a dev
     checkout whose installed metadata predates a plugin). Nothing is imported."""
-    out = {(ep.name, ep.value): None for ep in importlib.metadata.entry_points(group=GROUP)}
+    out = list(dict.fromkeys((ep.name, ep.value) for ep in importlib.metadata.entry_points(group=GROUP)))
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     if pyproject.is_file():
         project = tomllib.loads(pyproject.read_text()).get("project", {})
-        if project.get("name") == "slop-factory":
-            out |= dict.fromkeys(project.get("entry-points", {}).get(GROUP, {}).items())
-    return list(out)
+        if project.get("name") == "slop-factory":  # only the names the installed metadata lacks
+            have = {name for name, _ in out}
+            out += [(n, v) for n, v in project.get("entry-points", {}).get(GROUP, {}).items() if n not in have]
+    return out
 
 
 @lru_cache(maxsize=None)
@@ -142,17 +144,21 @@ def keys(plugin):
     return out | {("effect", kind) for kind, target in plugin.effects if target not in plugin.triggers}
 
 
+def _order():
+    """Every discovered plugin name: the engine's own first, then by name (a stable tie-break)."""
+    return sorted(discovered(), key=lambda n: (not discovered()[n].startswith("factory_plugins."), n))
+
+
 @lru_cache(maxsize=None)
-def owners():
-    """{(category, key): plugin} over every known plugin. Two owners of one key are an error at load."""
+def owners(selected=None):
+    """{(category, key): plugin}. Over `selected` (the active plugin names) two owners of one key are `plugin-clash`;
+    over every discovered plugin (None) an installed plugin never breaks another team, so the first owner holds the
+    key. Two plugins declaring one event key never clash (the contract's operations): see `event_owner`."""
     out = {}
-    for name in discovered():
+    for name in _order() if selected is None else selected:
         for key in keys(declaration(name)):
-            if out.setdefault(key, name) != name:
+            if out.setdefault(key, name) != name and selected is not None and key[0] != "event":
                 raise ValueError(f"plugin-clash: {key[0]} {key[1]}: owned by {out[key]} and {name}")
-        for need in declaration(name).requires:
-            if need not in discovered():
-                raise ValueError(f"plugin {name}: requires unknown plugin {need}")
     return out
 
 
@@ -180,9 +186,16 @@ def implied_names(interface):
     return _implied_table().get(interface, {})
 
 
-def event(key):
+def event_owner(key, preferred=()):
+    """The plugin that declares event `key`: the first of `preferred` that does, else the first by `_order`; None
+    when none does. Several plugins may declare one contract event (`pr`, `ticket`, ...)."""
+    declared = [n for n in _order() if key in declaration(n).events]
+    return next((n for n in preferred if n in declared), declared[0] if declared else None)
+
+
+def event(key, preferred=()):
     """The `events` entry of the plugin that owns workflow trigger key or event family `key`, else None."""
-    name = owners().get(("event", key))
+    name = event_owner(key, preferred)
     return declaration(name).events[key] if name else None
 
 
@@ -236,6 +249,9 @@ def selected(config, use=()):
         name = todo.pop()
         if name not in out:
             out.add(name)
+            for need in declaration(name).requires:
+                if need not in discovered():
+                    raise ValueError(f"plugin {name}: requires unknown plugin {need}")
             todo += declaration(name).requires
     return tuple(sorted(out))
 
@@ -271,12 +287,17 @@ class Registry:
     def __init__(self, names):
         self.names = tuple(names)
         self.plugins = {n: declaration(n) for n in self.names}
+        owners(self.names)  # plugin-clash among the active plugins only
 
     def is_on(self, name):
         return name in self.plugins
 
     def owner(self, key, of=None):
         return owner(key, of)
+
+    def event_owner(self, key, preferred=None):
+        """`event_owner` among every plugin, the selected ones first (or `preferred`)."""
+        return event_owner(key, self.names if preferred is None else preferred)
 
     def refusal(self, where, key, of=None):
         return refusal(where, key, owner(key, of))
