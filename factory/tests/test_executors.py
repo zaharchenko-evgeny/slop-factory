@@ -290,6 +290,40 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(run2.calls[0][-2:], ["-p", "/work"])
             self.assertEqual(run2.calls[1], ["sbx", "cp", str(src_file), "s:/work/event.json"])
 
+    def test_prepare_reuses_the_sandbox_of_an_earlier_node(self):
+        """One sandbox per ticket: the next node of the same ticket finds its clones and worktrees already there."""
+        listed = json.dumps([{"name": "factory-LME-7", "created_at": "2026-01-01T00:00:00Z"}])
+        run = Fake(out={"sbx ls --json": listed})
+        ex = Sandbox({"template": "reg/img:1", "reuse": True}, run)
+        self.assertEqual(ex.prepare("LME-7"), "factory-LME-7")
+        self.assertFalse([c for c in run.calls if c[1] == "create"])
+        self.assertEqual([c[1] for c in run.calls], ["ls", "policy"])
+
+    def test_without_reuse_prepare_always_creates(self):
+        run = Fake(out={"sbx ls --json": json.dumps([{"name": "factory-LME-7"}])})
+        ex = Sandbox({"template": "reg/img:1"}, run)
+        self.assertEqual(ex.prepare("LME-7"), "factory-LME-7")
+        self.assertIn("create", [c[1] for c in run.calls])
+
+    def test_a_reused_sandbox_is_kept_until_the_loop_stops(self):
+        run = Fake(out={"sbx ls --json": json.dumps([{"name": "factory-7-1"}])})
+        ex = Sandbox({"template": "reg/img:1", "timeout": 1, "reuse": True}, run)
+        handle = ex.prepare("7-1")
+        ex.teardown(handle)
+        self.assertFalse([c for c in run.calls if c[1] == "rm"])
+        ex2 = Sandbox({"template": "reg/img:1", "timeout": 1}, Fake(out={"sbx ls --json": "[]"}))
+        self.assertEqual(ex2.prepare("8-1"), "factory-8-1")  # another process creates its own
+
+    def test_reconcile_spares_the_sandboxes_this_process_uses(self):
+        now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        rows = json.dumps([{"name": "factory-old-1", "created_at": "2026-01-01T00:00:00Z"},
+                           {"name": "factory-LME-7", "created_at": "2026-01-01T00:00:00Z"}])
+        run = Fake(out={"sbx ls --json": rows})
+        ex = Sandbox({"timeout": 60, "reuse": True}, run)
+        ex._used.add("factory-LME-7")
+        self.assertEqual(ex.reconcile(now), 1)
+        self.assertEqual([c for c in run.calls if c[:2] == ["sbx", "rm"]], [["sbx", "rm", "--force", "factory-old-1"]])
+
     def test_put_names_the_host_loopback_in_a_provider_map_only(self):
         """A sandbox has its own 127.0.0.1: pi's models.json must reach a provider on the host's loopback."""
         with tempfile.TemporaryDirectory() as d:
