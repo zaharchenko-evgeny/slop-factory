@@ -5,6 +5,7 @@ the `route`, `reply` and `skip` effects) turns them into the writes that move th
 the reply with the new cursor.
 """
 import json
+import os
 import re
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def new_comments(facts, tracker=None, ticket=None):
 
 
 def input_path(ticket):
-    return Path(".factory") / "check" / f"{ticket}-comments.json"
+    return Path(os.environ.get("FACTORY_STATE_DIR") or ".factory") / "check" / f"{ticket}-comments.json"
 
 
 def save_input(ticket, comments):

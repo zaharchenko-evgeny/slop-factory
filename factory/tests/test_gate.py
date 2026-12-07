@@ -709,6 +709,11 @@ class GateTest(unittest.TestCase):
                 # the 3 asks exhaust the budget only when the factory wrote them
                 self.assertEqual("limit of 3 asks" in tr.tickets["7"]["log"][0][1], is_factory)
 
+    def test_comment_input_lives_in_the_run_directory(self):
+        """(#1691) The comments check file follows `FACTORY_STATE_DIR`, outside the checkout."""
+        with patch.dict(os.environ, {"FACTORY_STATE_DIR": "/run/x"}):
+            self.assertEqual(comment_node.input_path("7"), Path("/run/x/check/7-comments.json"))
+
     def test_comment_leaves_comments_that_arrived_during_the_run(self):
         tr = self.approved_pr()
         with tempfile.TemporaryDirectory() as d, patch.object(comment_node, "input_path", lambda t: Path(d) / f"{t}.json"):

@@ -159,6 +159,7 @@ def begin(argv, team=None):
         print(json.dumps({"error": e.args[0]}))
         return 2
     base = root = state_root()
+    os.environ["FACTORY_STATE_DIR"] = str(root)  # the gate's own run files (comments check) go there too
     (base / "event").mkdir(parents=True, exist_ok=True)
     (base / "spec").mkdir(exist_ok=True)
     event, spec = base / "event" / f"{a.automation}.json", base / "spec" / f"{a.automation}.json"
@@ -392,7 +393,9 @@ def end(argv, team=None):
         a = end_parser().parse_args(argv)
     except SystemExit:
         return 2
-    begin_file = relocated(STATE, state_root())
+    root = state_root()
+    os.environ["FACTORY_STATE_DIR"] = str(root)
+    begin_file = relocated(STATE, root)
     if not begin_file.exists():
         print(json.dumps({"error": "end needs a prior `factory begin`"}))
         return 2
