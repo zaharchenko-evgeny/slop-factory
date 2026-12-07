@@ -49,6 +49,7 @@ from factory_plugins.github import wake as github_wake  # noqa: E402
 from factory_plugins.youtrack import provision as youtrack_provision  # noqa: E402
 from factory_plugins.youtrack import wake as youtrack_wake  # noqa: E402
 import definition  # noqa: E402
+import plugins  # noqa: E402
 import gate_port  # noqa: E402
 import workflow  # noqa: E402
 
@@ -3210,6 +3211,66 @@ class SurfaceTriggerAndValidateTest(unittest.TestCase):
                                     "laptop": {"type": "local", "nodes": ["retro"]}}}
         errs = deploy.output_errors(graph, bad)
         self.assertTrue(any("unsupported-output: nodes.retro:" in e for e in errs), errs)
+
+    def test_local_surface_serves_youtrack_tag_and_resolved_events_like_labeled_and_closed(self):
+        from factory_plugins.local.surface import LocalSurface
+        local = LocalSurface()
+        yt = {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready", "projectShortName": "LME"}}
+        self.assertEqual(local.trigger(yt), {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.labeled",
+                                             "filters": {"label": "factory:ready"}})
+        self.assertEqual(local.trigger({"source": "youtrack", "type": "issueResolved", "filters": {"projectShortName": "LME"}}),
+                         {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.closed", "filters": {}})
+        for native in ({"source": "youtrack", "type": "issueUpdated", "filters": {"tagRemoved": "x"}},
+                       {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "x", "by": "human"}},
+                       {"source": "youtrack", "type": "commentAdded", "filters": {}},
+                       {"source": "youtrack", "type": "issueResolved", "filters": {"by": "human"}}):
+            self.assertIsNone(local.trigger(native), native)
+
+    def test_youtrack_ticket_copy_on_local_reports_only_the_events_local_cannot_poll(self):
+        def to_youtrack(factory):
+            factory["tracker"] = {"adapter": "youtrack", "url": "https://y.example", "project": "LME"}
+            factory["plugins"] = sorted(set(factory.get("plugins") or []) | {"youtrack", "local"})
+            factory["surface"] = "local"
+        before = cfg.team_root()
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(HERE / "fixtures/slop", tmp, dirs_exist_ok=True)
+            path = Path(tmp) / definition.FACTORY
+            data = yaml.safe_load(path.read_text())
+            to_youtrack(data)
+            path.write_text(yaml.safe_dump(data, sort_keys=False))
+            cfg.set_team(tmp)
+            try:
+                errs = [e for e in deploy.output_errors(nodes.load(), cfg.load()) if e.startswith("unsupported-trigger")]
+            finally:
+                cfg.set_team(before)
+        self.assertTrue(errs)  # a comment is not polled on local, on YouTrack as on GitHub
+        self.assertFalse([e for e in errs if "tagAdded" in e or "tagRemoved" in e or "issueResolved" in e or "issueUpdated" in e], errs)
+        self.assertTrue(all("commentAdded" in e or "issue_comment" in e for e in errs), errs)
+
+    def test_local_plan_skips_a_schedule_without_a_cron(self):
+        from factory_plugins.local.surface import plan_local
+        graph = {"schedules": {"nightly": {"cron": "0 2 * * *"}, "broken": {}},
+                 "nodes": {"retro": {"role": "retro", "triggers": ["schedule nightly", "schedule broken"]},
+                           "idle": {"role": "retro", "triggers": ["schedule broken"]}}}
+        plan = plan_local(graph, {"roles": {"retro": {"tier": "mid"}}})
+        self.assertEqual([(p["node"], p["schedules"]) for p in plan], [("retro", ["nightly"])])
+
+    def test_plan_air_fails_closed_on_a_trigger_without_a_native_event(self):
+        with mock.patch.object(air.core, "native_trigger", return_value=None):
+            with self.assertRaisesRegex(ValueError, r"^unsupported-trigger: nodes\.[\w-]+: "):
+                definition_plan()
+
+    def test_surface_without_trigger_is_reported_unsupported_not_a_crash(self):
+        graph = {"nodes": {"implement": {"env": "engine", "role": "developer", "output": "read-only",
+                                         "triggers": ["issues.labeled factory:implement"], "outcomes": {"done": {}}}}}
+
+        class Bare:
+            def outputs(self):
+                return {"read-only"}
+        conf = {"surface": "bare", "surfaces": {"bare": {"type": "bare"}}}
+        with mock.patch.object(plugins.Registry, "impl", lambda self, slot, name: Bare if slot == "surface" else None):
+            errs = deploy.output_errors(graph, conf)
+        self.assertTrue(any(e.startswith("unsupported-trigger: nodes.implement") for e in errs), errs)
 
     def test_unsupported_effect_diagnostics(self):
         # 1. PR effect unsupported by Space vcs

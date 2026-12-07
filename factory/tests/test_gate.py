@@ -428,19 +428,78 @@ class GateTest(unittest.TestCase):
         self.assertFalse(gate.guard_holds({"pr": "product-changed"}, {"product_changed": False}))
 
     def test_guard_pr_approved(self):
-        """D1: `pr: approved` holds when the PR is open and approved at its current head."""
-        approved = {"pr_state": "open", "head": "h2",
-                    "reviews": [{"agent": True, "commit_id": "h2", "verdict": "approve"}]}
+        """D1: `pr: approved` is the `pr-approved` store fact (a complete round that approves) on an open PR."""
+        approved = {"pr_state": "open", "round_complete": True, "round_verdict": "approve"}
         self.assertTrue(gate.guard_holds({"pr": "approved"}, approved))
-        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "pr_state": "merged"}))
-        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "pr_state": "closed"}))
-        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "pr_state": "none"}))
-        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "reviews": []}))
-        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "reviews": [
-            {"agent": True, "commit_id": "h1", "verdict": "approve"}]}))
-        self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, "reviews": [
-            {"agent": True, "commit_id": "h2", "verdict": "approve"},
-            {"agent": True, "commit_id": "h2", "verdict": "changes"}]}))
+        self.assertEqual(gate.PR_FACTS["approved"](approved), True)
+        for change in ({"pr_state": "merged"}, {"pr_state": "closed"}, {"pr_state": "none"},
+                       {"round_complete": False},  # one approving review of several required foci is no approval
+                       {"round_verdict": "changes"}, {"round_verdict": None}):
+            self.assertFalse(gate.guard_holds({"pr": "approved"}, {**approved, **change}), change)
+
+    GRAPH = {"nodes": {"n": {"role": "x", "triggers": [], "when": {}, "outcomes": {
+        "say": {"effects": [{"comment": "text"}]},
+        "post": {"effects": [{"chat-post": "hello"}]},
+        "never": {"from": [], "effects": [{"comment": "text"}]}}}}}
+
+    def test_empty_from_means_never_allowed(self):
+        """D2: an outcome with `from: []` runs from no stage; only a missing `from` means any stage."""
+        tracker = MemorySystem({"7": {"stage": "ready"}})
+        self.assertEqual(gate.decide("n", "7", tracker, {"nodes": {"n": {**self.GRAPH["nodes"]["n"], "outcomes": {
+            "never": self.GRAPH["nodes"]["n"]["outcomes"]["never"]}}}}, dry_run=True)[0], gate.NO_GO)
+        status, out = gate.apply("n", "never", {"ticket": "7", "text": "hi"}, tracker, self.GRAPH)
+        self.assertEqual((status, out["applied"]), (gate.NO_GO, False))
+        self.assertIn("not in the outcome's from", out["reason"])
+        self.assertEqual(gate.apply("n", "say", {"ticket": "7", "text": "hi"}, tracker, self.GRAPH)[0], gate.GO)
+
+    def test_log_sinks_add_their_link_to_the_trailer_and_never_change_the_outcome(self):
+        class Sink:
+            needs = None
+
+            def put(self, run, files):
+                self.seen = (run, sorted(files))
+                return "https://logs.example/run/r1"
+
+        class Broken:
+            needs = None
+
+            def put(self, run, files):
+                raise RuntimeError("down")
+        config = {"log": ["sink"]}
+        for sinks, want in (([("sink", Sink())], True), ([("broken", Broken())], False)):
+            tracker = MemorySystem({"7": {"stage": "ready"}})
+            with patch.object(gate.logs, "load_sinks", return_value=sinks):
+                status, out = gate.apply("n", "say", {"ticket": "7", "text": "hello", "run_id": "r1"}, tracker,
+                                         self.GRAPH, config=config)
+            self.assertEqual((status, out["written"]), (gate.GO, ["comment"]))
+            self.assertEqual("Log: https://logs.example/run/r1" in tracker.tickets["7"]["log"][0][1], want)
+        tracker = MemorySystem({"7": {"stage": "ready"}})
+        sink = Sink()
+        with patch.object(gate.logs, "load_sinks", return_value=[("sink", sink)]):
+            gate.apply("n", "say", {"ticket": "7", "text": "hello", "run_id": "r1"}, tracker, self.GRAPH, config=config)
+            gate.apply("n", "say", {"ticket": "7", "text": "hello"}, tracker, self.GRAPH, config=config)  # no run id: no export
+            gate.apply("n", "say", {"ticket": "7", "text": "hello", "run_id": "r2"}, tracker, self.GRAPH)  # no config: no export
+        self.assertEqual((sink.seen[0].run_id, sink.seen[0].node, sink.seen[0].outcome, sink.seen[1]), ("r1", "n", "say", ["handoff.json"]))
+
+    def test_bind_routes_an_effect_to_its_instance_and_unbound_stays_with_the_tracker(self):
+        applied = []
+
+        class Chat:
+            effects = (Effect("chat-post", "ticket", lambda system, e, ctx: applied.append((system, e["value"])) or True),)
+        chat = Chat()
+        config = {"systems": {"chat": {"use": "chatty", "channel": "#f"}}, "bind": {"effects": {"chat-post": "chat"}}}
+        with patch.object(gate.systems_mod, "resolve", return_value=("tracker", "chatty", object())), \
+                patch.object(gate.config_mod, "load_plugin_config", return_value=chat) as built:
+            tracker = MemorySystem({"7": {"stage": "ready"}})
+            status, out = gate.apply("n", "post", {"ticket": "7"}, tracker, self.GRAPH, config=config)
+        self.assertEqual((status, out["written"], applied), (gate.GO, ["chat-post"], [(chat, "hello")]))
+        self.assertEqual(built.call_args.args[3], {"channel": "#f"})  # the entry's settings, without `use`
+        self.assertNotIn("log", tracker.tickets["7"])  # the copy's own tracker wrote nothing
+        unbound = MemorySystem({"7": {"stage": "ready"}})  # `comment` has no `bind:` entry
+        self.assertEqual(gate.apply("n", "say", {"ticket": "7", "text": "hi"}, unbound, self.GRAPH, config=config)[1]["written"],
+                         ["comment"])
+        self.assertEqual(len(applied), 1)
+        self.assertIn("log", unbound.tickets["7"])
 
     def test_guard_facts(self):
         f = {"attrs": ["risk:low"], "pr_state": "open", "behind": True, "conflict": False, "ci": "green",

@@ -178,8 +178,10 @@ def plan_local(nodes, config, surface=None):
                 if str(t).startswith("schedule "):
                     sname = str(t)[9:]
                     cron = (graph_scheds.get(sname) or {}).get("cron")
+                    if not cron:  # a schedule without a cron never fires; do not run it every minute
+                        continue
                     native = {"source": "schedule", "type": "cron", "filters": {}, "name": sname,
-                              "cron": cron or "* * * * *", "timezone": "UTC"}
+                              "cron": cron, "timezone": "UTC"}
                     if surf.trigger(native) is not None:
                         scheds.append(sname)
                 else:
@@ -1380,7 +1382,8 @@ class LocalSurface:
     def trigger(self, native: dict) -> dict | None:
         """Compile one resolved native event dict into a local poll/schedule trigger, or None when unsupported.
         Only the event types and filters `poll()` and `due_schedules()` actually implement are accepted; any extra
-        or unsupported filter returns None (never dropped)."""
+        or unsupported filter returns None (never dropped). A YouTrack tag added or issue resolved is served as the
+        tracker's `labeled` / `closed`."""
         if not isinstance(native, dict):
             return None
         source, event_type = native.get("source"), native.get("type")
@@ -1390,6 +1393,14 @@ class LocalSurface:
             if filters or not (isinstance(cron, str) and len(cron.split()) == 5) or native.get("timezone", "UTC") != "UTC":
                 return None
             return {"triggerType": "SCHEDULED", "name": native.get("name"), "cronExpression": cron, "timezone": "UTC"}
+        if source == "youtrack":  # the tracker's `find` serves a tag added and a resolved issue as `labeled` and `closed`
+            filters.pop("projectShortName", None)  # the polled tracker is that project already
+            tag = filters.get("tagAdded")
+            if event_type == "issueUpdated" and set(filters) == {"tagAdded"} and isinstance(tag, str) and tag:
+                return {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.labeled", "filters": {"label": tag}}
+            if event_type == "issueResolved" and not filters:
+                return {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.closed", "filters": {}}
+            return None
         if source != "github" or not isinstance(event_type, str):
             return None
         if event_type in POLL_LABEL_EVENTS:

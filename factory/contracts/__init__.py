@@ -5,8 +5,7 @@ It is plain data and a common vocabulary, not a whitelist: a plugin adds its own
 `Plugin.events` and `Plugin.effects` (youtrack `field`, github `create-issues`, `mirror-stage`, `request-reviewers`,
 `update-branch`, `park-behind-main-red`). Core names no vendor event string such as `issues.labeled`.
 
-- `tracker`: ticket events and effects (`stage`, `label`, `ticket`).
-- `codehost`: pull request and push events, review states and effects (`pr`, `push`).
+- `codehost`: the review states of `pr: reviewed`.
 - `ci`: CI events (`ci`).
 """
 
@@ -18,4 +17,4 @@ FILTERS = ("by", "state", "pr_author", "label")
 # Workflow trigger keys the core compiles itself; the plugins own the others (`Plugin.events`).
 CORE_KEYS = ("stage", "label", "schedule", "webhook", "after")
 
-from . import ci, codehost, tracker  # noqa: E402,F401  (`contracts.ci` is read as an attribute)
+from . import ci, codehost  # noqa: E402,F401  (`contracts.ci` is read as an attribute)

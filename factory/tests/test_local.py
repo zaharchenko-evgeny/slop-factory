@@ -209,7 +209,7 @@ class WorkspaceTest(unittest.TestCase):
 
 class PlanLocalTest(unittest.TestCase):
     def test_event_nodes_only(self):
-        graph = {"nodes": {
+        graph = {"schedules": {"retro": {"cron": "0 2 * * *"}}, "nodes": {
             "implement": {"role": "developer", "env": "write", "tiers": ["cheap", "mid"], "output": "create-pr",
                           "triggers": ["issues.labeled factory:implement-<tier>"]},
             "person": {"role": "human", "triggers": ["manual"]},
@@ -1363,7 +1363,7 @@ class LocalSurfaceTriggerTest(unittest.TestCase):
         unsupported = [
             {"source": "factory", "type": "after", "filters": {}, "node": "implement-small"},
             {"source": "webhook", "type": "webhook", "filters": {}, "name": "hook"},
-            {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready"}},
+            {"source": "youtrack", "type": "commentAdded", "filters": {}},
             {"source": "github", "type": "pull_request_review.submitted", "filters": {"review_state": "approved"}},
             {"source": "github", "type": "issues.comment", "filters": {}},
             {"source": "github", "type": "issue_comment.created", "filters": {}},

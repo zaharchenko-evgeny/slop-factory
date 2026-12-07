@@ -826,6 +826,9 @@ def errors(defn):
                 errs.append(f"routine-effects: {where}.{o}")
             if oc.get("else") is not None and oc["else"] not in outcomes:
                 errs.append(f"unknown-else: {where}.{o}: {oc['else']}")
+            stage_if = (oc.get("if") or {}).get("stage")
+            if stage_if is not None and oc.get("from") is not None and not _from_stages(stage_if, oc["from"], sorted(_used_stages(defn["workflow"]))):
+                errs.append(f"empty-from: {where}.{o}: `if.stage` and `from` share no stage, so the outcome could never run")
             guards = [k for k in oc.get("if") or {} if k not in GUARDS]
             kinds = [next((k for k in e if k not in ("on", "edit")), None) for e in oc.get("effects") or []]
             errs += _plugin_key_errors(registry, f"{where}.{o}", o, guards, kinds, oc.get("effects") or [])
@@ -1032,7 +1035,7 @@ def all_numberless(triggers):
 
 def main_keys():
     """The workflow trigger keys: the contract's, then those the plugins' `events` declare, `after` last."""
-    base = ("stage", "label", "schedule", "webhook")
+    base = tuple(k for k in contracts.CORE_KEYS if k != "after")
     wakes = [k for name in plugins.discovered() for k, spec in plugins.declaration(name).events.items() if "wake" in spec]
     return base + tuple(k for k in dict.fromkeys(wakes) if k not in base) + ("after",)
 
@@ -1304,7 +1307,7 @@ def to_project(defn):
         **({"surface": f["surface"]} if f.get("surface") else {}),  # where the nodes run (ADR-0026: air, local)
         **({"surfaces": f["surfaces"]} if f.get("surfaces") else {}),  # named surface instances (ADR-0029)
         **({"executors": f["executors"]} if f.get("executors") else {}),  # where local agents run (ADR-0029)
-        **{k: f[k] for k in ("systems", "bind") if f.get(k)},  # extra system instances and their bindings
+        **{k: f[k] for k in ("systems", "bind", "log") if f.get(k)},  # extra system instances, their bindings, the log sinks
     }
     return descriptor, {"format": 2, "adapters": {"ticket": (f.get("tracker") or {}).get("adapter", "github-issues"),
                                                   "pr": "github"},
@@ -1583,7 +1586,7 @@ def ticket_places(defn, tracker):
 def _allows(graph, node, outcome, stage):
     """True when the graph's `node` has `outcome` and it may run from `stage` (its `from`, when it lists any)."""
     out = ((graph.get("nodes") or {}).get(node) or {}).get("outcomes", {}).get(outcome)
-    return out is not None and out.get("enabled") is not False and (not out.get("from") or stage in out["from"])
+    return out is not None and out.get("enabled") is not False and (out.get("from") is None or stage in out["from"])
 
 
 def plan(graph, facts, auto_merge=None, default_tier="mid", blockers="start", start_waits=False):
