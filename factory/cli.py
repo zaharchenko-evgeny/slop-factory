@@ -135,8 +135,9 @@ def ticket_ref(text):
 
 
 def issue_of_branch(branch):
-    """The ticket number in a branch name (`ez/<issue>-<slug>`), else None (ADR-0030: a chained run's only handle)."""
-    m = re.search(r"(?:^|/)(\d+)-", branch or "")
+    """The ticket number of a factory branch (`<prefix>/<issue>-<slug>`), else None (ADR-0030: a chained run's only
+    handle). One path segment, then the number and a dash: another branch shape gets no number rather than a guess."""
+    m = re.fullmatch(r"[^/]+/(\d+)-.+", branch or "")
     return int(m[1]) if m else None
 
 
@@ -175,7 +176,7 @@ def begin(argv, team=None):
     (base / "spec").mkdir(exist_ok=True)
     event, spec = base / "event" / f"{a.automation}.json", base / "spec" / f"{a.automation}.json"
     if a.issue or a.pr:  # a number is all the gate needs: it reads every fact from the tracker
-        name, action = ("automation", "finished") if a.branch else \
+        name, action = ("automation", "finished") if a.branch and not a.pr else \
             str(nodes.load()["nodes"][compiled["node"]]["triggers"][0]).split(" ")[0].partition(".")[::2]
         number = {"pull_request" if a.pr else "issue": {"number": a.pr or a.issue}}
         # a copy's number is in its own repository (ADR-0024/0027): Air sets the copy's main as FACTORY_ENV_REPOSITORY

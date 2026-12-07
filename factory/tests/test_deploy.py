@@ -1199,6 +1199,8 @@ class ProjectPlanTest(unittest.TestCase):
         waited, plain = {"triggers": ["chain implement-small"]}, {"triggers": [], "outcomes": {}}
         self.assertTrue(deploy.wakes(plain, waited, "implement-small"))
         self.assertFalse(deploy.wakes(plain, waited, "fix"))
+        # the definition's mapping form, before it is compiled
+        self.assertTrue(deploy.wakes(plain, {"triggers": [{"after": "implement-small"}]}, "implement-small"))
         self.assertEqual(deploy.begin_arg("review-low", waited),
                          "--branch <the branch the run that woke this one pushed>")
 

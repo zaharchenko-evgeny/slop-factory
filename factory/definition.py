@@ -796,10 +796,16 @@ def errors(defn):
         chained = [t["after"] for t in n.get("triggers") or [] if isinstance(t, dict) and "after" in t]
         if chained:
             # ADR-0030: a chained node is woken by the end of another node's run, once; a state or command trigger
-            # beside it would wake the same edge twice, and a node without `when` runs on every chain event.
+            # beside it would wake the same edge twice, and no other event can tell the run which branch woke it.
+            others = [next(iter(t)) for t in n.get("triggers") or []
+                      if t != "manual" and not (isinstance(t, dict) and "after" in t)]
             for key, kind in (("label", "chain-with-label"), ("stage", "chain-with-stage")):
-                if any(isinstance(t, dict) and key in t for t in n.get("triggers") or []):
+                if key in others:
                     errs.append(f"{kind}: {where}: a chained node wakes on `after`; drop the `{key}` triggers")
+            rest = sorted({k for k in others if k not in ("label", "stage")})
+            if rest:
+                errs.append(f"chain-with-other: {where}: a chained node wakes on `after` alone, not `{rest[0]}`: "
+                            "its run gets the previous run's pushed branch and nothing else")
             errs += [f"chain-unknown-node: {where}: {x}: no node of that name" for x in chained if x not in nodes]
             if not n.get("when"):
                 errs.append(f"chain-needs-when: {where}: a chained node needs a `when`, or it runs on every chain event")
@@ -883,35 +889,47 @@ def errors(defn):
 
 
 def chain_errors(nodes):
-    """`chain-cycle-unbounded`: a loop of chain edges (`after`) needs a bounded guard on one of its nodes, or Air
-    keeps starting runs with nothing to stop it (ADR-0030; the bounded guard is `fix-rounds: below-cap|at-cap`)."""
+    """`chain-cycle-unbounded`: a loop of chain edges (`after`) needs a bounded guard **on the loop**, or Air keeps
+    starting runs with nothing to stop it (ADR-0030; the bounded guard is `fix-rounds: below-cap|at-cap`). A guarded
+    node is what stops a lap, so the check reads the graph with the guarded nodes removed and reports the loops left."""
     edges = {name: [t["after"] for t in n.get("triggers") or []
                     if isinstance(t, dict) and t.get("after") in nodes] for name, n in nodes.items()}
-    errs, done = [], set()
+    guarded = {name for name, n in nodes.items() if any(k in BOUNDED_GUARDS for k in (n.get("when") or {}))}
+    free = {name: [x for x in targets if x not in guarded] for name, targets in edges.items() if name not in guarded}
+    return [f"chain-cycle-unbounded: {', '.join(sorted(component))}: a loop of chain edges needs a bounded guard "
+            f"({', '.join(BOUNDED_GUARDS)}) on one of its own nodes" for component in _cycles(free)]
 
-    def bounded(cycle):
-        return any(k in BOUNDED_GUARDS for name in cycle for k in (nodes[name].get("when") or {}))
 
-    def visit(name, path, onpath):
-        if name in onpath:  # a back edge: the cycle is the path from the first visit of `name`
-            cycle = path[path.index(name):]
-            if not bounded(cycle):
-                errs.append(f"chain-cycle-unbounded: {', '.join(cycle)}: a loop of chain edges needs a bounded guard "
-                            f"({', '.join(BOUNDED_GUARDS)}) on one of its nodes")
-            return
-        if name in done:
-            return
-        onpath.add(name)
-        path.append(name)
-        for nxt in edges.get(name, []):
-            visit(nxt, path, onpath)
-        path.pop()
-        onpath.discard(name)
-        done.add(name)
+def _cycles(edges):
+    """The strongly connected components that hold a cycle: nodes that reach each other (Tarjan)."""
+    index, low, on_stack, stack, counter, out = {}, {}, set(), [], [0], []
 
-    for name in edges:
-        visit(name, [], set())
-    return errs
+    def strong(node):
+        index[node] = low[node] = counter[0]
+        counter[0] += 1
+        stack.append(node)
+        on_stack.add(node)
+        for child in edges.get(node, []):
+            if child not in index:
+                strong(child)
+                low[node] = min(low[node], low[child])
+            elif child in on_stack:
+                low[node] = min(low[node], index[child])
+        if low[node] == index[node]:
+            component = []
+            while True:
+                member = stack.pop()
+                on_stack.discard(member)
+                component.append(member)
+                if member == node:
+                    break
+            if len(component) > 1 or node in edges.get(node, []):
+                out.append(component)
+
+    for node in edges:
+        if node not in index:
+            strong(node)
+    return out
 
 def _plugin_key_errors(registry, where, outcome, guards, kinds, effects):
     """An outcome's guard facts, effect kinds, `on:` targets and name that a plugin owns while it is off
