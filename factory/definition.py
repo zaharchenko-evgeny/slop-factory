@@ -12,12 +12,12 @@ from pathlib import Path
 import yaml
 
 import config as config_mod
-import contracts
 import effects
 import plugins  # ADR-0026: a plugin's code is imported when the core calls it
 import repo_ref
 import scopes
 import systems
+from contracts import CI_EVENTS, CORE_KEYS, REVIEW_STATES, TRIGGER_FILTERS
 
 FACTORY = "factory.yaml"
 WORKFLOW = "workflow.yaml"
@@ -243,6 +243,17 @@ def copies(defn, name):
                         "tracker": r and r["tracker"], "vcs": r and r["vcs"],
                         "additional": [x["repo"] for x in repos if x["repo"].lower() != main.lower()]})
     return out
+
+
+def copy_triggers(defn, c):
+    """What copy `c` (`copies`) changes in its triggers: `event`, its tracker contract's rewrite of an event string
+    (None: kept as is); `filters`, that contract's extra filters per event source; `ci`, the CI workflow of its
+    environment (None: the default)."""
+    found = contract(defn, "tracker", c["tracker"]) if c["tracker"] else None
+    ci = ci_block(((defn["factory"].get("environments") or {}).get(c["env"]) or {}).get("ci"))
+    return {"event": getattr(found, "event", None),
+            "filters": found.filters(c["tracker"]) if hasattr(found, "filters") else {},
+            "ci": ci.get("workflow")}
 
 
 def event_repositories(defn):
@@ -986,11 +997,7 @@ TRIGGER_WAKES = {("pr", "reviewed"): "pr reviewed", ("pr", "pushed"): "pr pushed
                  ("pr", "review_comment"): "pr review_comment", ("ticket", "opened"): "ticket opened",
                  ("ticket", "reopened"): "ticket reopened", ("ticket", "unlabeled"): "ticket unlabeled",
                  ("ticket", "assigned"): "ticket assigned", ("ticket", "resolved"): "ticket resolved"}
-# `ci: <value>` is not in TRIGGER_WAKES: its wake names the environment's CI workflow (`_wake`). `failed` is a failed
-# workflow run; `green` a completed workflow run that passed; `checks_green` a completed check suite that passed.
-CI_EVENTS = contracts.ci.EVENTS
-TRIGGER_FILTERS = contracts.FILTERS
-REVIEW_STATES = contracts.codehost.REVIEW_STATES
+# `ci: <value>` (contracts.CI_EVENTS) is not in TRIGGER_WAKES: its wake names the environment's CI workflow (`_wake`).
 
 
 def trigger_parts(t):
@@ -1035,7 +1042,7 @@ def all_numberless(triggers):
 
 def main_keys():
     """The workflow trigger keys: the contract's, then those the plugins' `events` declare, `after` last."""
-    base = tuple(k for k in contracts.CORE_KEYS if k != "after")
+    base = tuple(k for k in CORE_KEYS if k != "after")
     wakes = [k for name in plugins.discovered() for k, spec in plugins.declaration(name).events.items() if "wake" in spec]
     return base + tuple(k for k in dict.fromkeys(wakes) if k not in base) + ("after",)
 
@@ -1405,17 +1412,17 @@ def _node(name, n, agents, role_of, prefix, schedules, envs, default_env, all_st
 
 
 def _from_stages(st, explicit, all_stages):
-    """Normalized `from` stage list from `if.stage` and/or explicit `from` on an outcome; None when neither is set."""
-    from_guard = None
-    if st is not None:
-        from_guard = [s for s in all_stages if s != st[1:]] if isinstance(st, str) and st.startswith("!") \
-            else list(st) if isinstance(st, list) else [st]
-    from_explicit = None
-    if explicit is not None:
-        from_explicit = list(explicit) if isinstance(explicit, list) else [explicit]
-    if from_guard is not None and from_explicit is not None:
-        return [s for s in from_guard if s in from_explicit]
-    return from_guard if from_guard is not None else from_explicit
+    """The `from` stages of an outcome: its `if.stage` (`!x` is every stage but x), narrowed by its explicit `from`;
+    None when it sets neither."""
+    guard = None
+    if isinstance(st, str) and st.startswith("!"):
+        guard = [s for s in all_stages if s != st[1:]]
+    elif st is not None:
+        guard = list(st) if isinstance(st, list) else [st]
+    if explicit is None:
+        return guard
+    explicit = list(explicit) if isinstance(explicit, list) else [explicit]
+    return explicit if guard is None else [s for s in guard if s in explicit]
 
 
 # --- The shapes the gate reads, straight from the definition -------------------------------------

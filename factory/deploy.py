@@ -146,7 +146,7 @@ def flow_triggers(node: dict) -> str:
     return " or ".join(words) or "manual invocation"
 
 
-def native_trigger(text: str, tier: str | None = None, pr_author: str | None = None, focus: str | None = None,
+def native_trigger(text: str, *, tier: str | None = None, pr_author: str | None = None, focus: str | None = None,
                    repo: str | None = None, repo_tags: tuple = (), bot_login: str | None = None,
                    schedules: dict | None = None, ci_workflow: str | None = None) -> dict | None:
     """Resolve one trigger string into a surface-neutral native event dict `{"source", "type", "filters": {...},
@@ -170,6 +170,11 @@ def native_trigger(text: str, tier: str | None = None, pr_author: str | None = N
     arg = arg.replace("<tier>", tier or "").replace("<focus>", focus or "")
     return plugins.load(spec["native"])(event, arg, {"pr_author": pr_author, "repo": repo, "repo_tags": repo_tags,
                                                      "bot_login": bot_login, "ci_workflow": ci_workflow})
+
+
+def with_filters(native: dict, more: dict) -> dict:
+    """Native event `native` narrowed by the filters `more` (a copy's tracker filters, a repository scope's)."""
+    return {**native, "filters": {**native.get("filters", {}), **more}} if more else native
 
 
 def repository(r: dict) -> dict:
@@ -614,13 +619,8 @@ def labels(nodes: dict, config: dict) -> list[str]:
     return sorted(out)
 
 
-def surface_name(config: dict) -> str | None:
-    """The surface the team deploys to (ADR-0026): `surface:`, else `air` when `targets.air` is set, else None."""
-    sel = surfaces.types(config)
-    return sel[0] if sel else None
-
-
 def _matching_team_definition(config: dict) -> dict | None:
+    """The adopted team definition (ADR-0027) when `config` is compiled from it (the same environments), else None."""
     defn = team_definition()
     if defn is None or not definition.adopted(defn):
         return None
@@ -662,41 +662,39 @@ def _unsupported_trigger_reason(native: dict | None, stype: str) -> str:
     return f"{source} event {event_type} is not supported by surface {stype}"
 
 
+AS_COMPILED = {"event": None, "filters": {}, "ci": None}  # a node's triggers as the graph compiled them
+
+
 def _node_trigger_targets(k: str, n: dict, defn: dict | None) -> list[tuple]:
-    """[(env, event_fn, contract_filters, ci_workflow)] for validating node `k`'s triggers."""
-    if defn is not None and definition.adopted(defn) and k in (defn["workflow"].get("nodes") or {}):
-        found = definition.copies(defn, k)
-        if found:
-            out = []
-            for c in found:
-                contract = definition.contract(defn, "tracker", c["tracker"]) if c["tracker"] else None
-                ev_fn = contract.event if contract and hasattr(contract, "event") else None
-                c_filters = contract.filters(c["tracker"]) if contract and hasattr(contract, "filters") else {}
-                ci = definition.ci_block(((defn["factory"].get("environments") or {}).get(c["env"]) or {}).get("ci"))
-                out.append((c["env"], ev_fn, c_filters, ci.get("workflow")))
-            return out
-        return [(e, None, {}, None) for e in definition.node_environments(defn, k) or [n.get("env") or "default"]]
-    return [(n.get("env") or "default", None, {}, None)]
+    """[(env, `definition.copy_triggers`)] for validating node `k`'s triggers: one per copy of an adopted definition's
+    node, else one per environment with its triggers as compiled."""
+    if defn is None or k not in (defn["workflow"].get("nodes") or {}):
+        return [(n.get("env") or "default", AS_COMPILED)]
+    if found := definition.copies(defn, k):
+        return [(c["env"], definition.copy_triggers(defn, c)) for c in found]
+    return [(e, AS_COMPILED) for e in definition.node_environments(defn, k) or [n.get("env") or "default"]]
 
 
 def _surface_errors(nodes: dict, config: dict, defn: dict | None) -> list[str]:
+    """`environment_errors` of each serving surface type, then `unsupported-output` and `unsupported-trigger` of each
+    node on each surface that serves it (`defn`: the matching adopted definition, else None)."""
     sel = surfaces.selected(config)
     inst = surfaces.instances(config)
     use = tuple(("surface", (inst.get(s) or {"type": s})["type"]) for s in sel)
     registry = plugins.registry(config, use=use)
     errs, serving, seen_types = [], [], set()
     for sname in sel:
-        cfg_i = inst.get(sname) or {"type": sname}
-        stype = cfg_i["type"]
+        settings = inst.get(sname) or {"type": sname}
+        stype = settings["type"]
         cls = registry.impl("surface", stype)
         if cls is None:
             errs.append(plugins.impl_error(config, "surface", stype, "surface"))
             continue
         surf = cls()
-        serving.append((sname, stype, cfg_i, surf))
+        serving.append((stype, settings, surf))
         if stype not in seen_types:
             seen_types.add(stype)
-            if hasattr(surf, "environment_errors") and defn is not None and definition.adopted(defn):
+            if hasattr(surf, "environment_errors") and defn is not None:
                 errs += surf.environment_errors(defn)
     scheds = nodes.get("schedules") or {}
     bot = ((config.get("targets") or {}).get("air") or {}).get("bot_login")
@@ -704,28 +702,26 @@ def _surface_errors(nodes: dict, config: dict, defn: dict | None) -> list[str]:
     for k, n in (nodes.get("nodes") or {}).items():
         if n.get("enabled") is False or n.get("role") == "human":
             continue
-        node_surfaces = [(sname, stype, surf) for sname, stype, cfg_i, surf in serving if surfaces.serves(cfg_i, k)]
+        node_surfaces = [(stype, surf) for stype, settings, surf in serving if surfaces.serves(settings, k)]
         if not node_surfaces:
             continue
         targets = _node_trigger_targets(k, n, defn) if n.get("triggers") else []
-        tier_arg = (n.get("tiers") or [None])[0]
+        tier = (n.get("tiers") or [None])[0]
         focus = (n.get("focuses") or [None])[0]
-        for _, stype, surf in node_surfaces:
+        for stype, surf in node_surfaces:
             supported = surf.outputs()
             if n.get("output") and n["output"] not in supported:
                 errs.append(f"unsupported-output: nodes.{k}: output {n['output']!r} is not supported by surface {stype} "
                             f"(supported: {', '.join(sorted(supported))})")
-            for env, ev_fn, c_filters, c_ci in targets:
+            for env, copy in targets:
                 for t in n.get("triggers") or []:
                     if str(t) == "manual":
                         continue
-                    resolved = ev_fn(t) if ev_fn else t
-                    native = native_trigger(resolved, tier_arg, None, focus, None, repo_tags, bot, schedules=scheds,
-                                            ci_workflow=c_ci)
-                    if native is not None and c_filters:
-                        more = c_filters.get(native.get("source")) or {}
-                        if more:
-                            native = {**native, "filters": {**native.get("filters", {}), **more}}
+                    resolved = copy["event"](t) if copy["event"] else t
+                    native = native_trigger(resolved, tier=tier, focus=focus, repo_tags=repo_tags, bot_login=bot,
+                                            schedules=scheds, ci_workflow=copy["ci"])
+                    if native is not None:
+                        native = with_filters(native, copy["filters"].get(native.get("source")) or {})
                     if native is None or not hasattr(surf, "trigger") or surf.trigger(native) is None:
                         msg = (f"unsupported-trigger: nodes.{k} env {env}: {resolved} on {stype}: "
                                f"{_unsupported_trigger_reason(native, stype)}")
@@ -741,77 +737,75 @@ def _effect_repository(env_repos: list[dict]) -> dict | None:
             or (env_repos[0] if env_repos else None))
 
 
+def _adapters(repo: dict | None, no_tracker: str | None = None, no_vcs: str = "github") -> tuple:
+    """(tracker adapter, vcs adapter) of the `tracker` and `vcs` blocks of a copy or repository `repo`; `no_tracker`
+    and `no_vcs` stand for a block it does not have."""
+    tracker, vcs = (repo or {}).get("tracker"), (repo or {}).get("vcs")
+    return (tracker.get("adapter") if tracker else no_tracker, vcs.get("adapter") if vcs else no_vcs)
+
+
 def _node_effect_targets(k: str, n: dict, config: dict, defn: dict | None) -> list[tuple]:
-    """Unique (env, tracker_adapter, vcs_adapter) tuples for checking node `k`'s outcome effects."""
+    """The distinct (env, tracker adapter, vcs adapter) node `k`'s outcome effects run on: per copy of an adopted
+    definition's node (its own blocks, else its environment's effect repository's), else per environment of the node,
+    else the compiled node's environment."""
+    if defn is None or k not in (defn["workflow"].get("nodes") or {}):
+        env = n.get("env") or (definition.default_environment(defn) if defn else None) or "default"
+        env_cfg = (config.get("environments") or {}).get(env) or {}
+        raw_t = env_cfg.get("tracker") if "tracker" in env_cfg else config.get("tracker")
+        t_adapter = None if raw_t in ("none", False) else scopes_mod.adapter(raw_t)
+        return [(env, t_adapter, config_mod.vcs(config, env).get("adapter") or "github")]
     out = []
-    if defn is not None and definition.adopted(defn) and k in (defn["workflow"].get("nodes") or {}):
-        found = definition.copies(defn, k)
-        if found:
-            for c in found:
-                env = c["env"]
-                if c["tracker"] is not None or c["vcs"] is not None:
-                    t_adapter = c["tracker"].get("adapter") if c["tracker"] else None
-                    v_adapter = c["vcs"].get("adapter") if c["vcs"] else "github"
-                else:
-                    r0 = _effect_repository(definition.repositories(defn, env))
-                    t_adapter = (r0["tracker"] or {}).get("adapter") if r0 and r0["tracker"] else None
-                    v_adapter = (r0["vcs"] or {}).get("adapter") if r0 and r0["vcs"] else "github"
-                if (env, t_adapter, v_adapter) not in out:
-                    out.append((env, t_adapter, v_adapter))
-            return out
-        envs = definition.node_environments(defn, k) or [definition.default_environment(defn) or "default"]
-        for env in envs:
-            r0 = _effect_repository(definition.repositories(defn, env) if env in (defn["factory"].get("environments") or {}) else [])
-            t_adapter = (r0["tracker"] or {}).get("adapter") if r0 and r0["tracker"] else scopes_mod.adapter(config.get("tracker"))
-            v_adapter = (r0["vcs"] or {}).get("adapter") if r0 and r0["vcs"] else (config_mod.vcs(config, env).get("adapter") or "github")
-            if (env, t_adapter, v_adapter) not in out:
-                out.append((env, t_adapter, v_adapter))
-        return out
-    env = n.get("env") or (definition.default_environment(defn) if defn else None) or "default"
-    env_cfg = (config.get("environments") or {}).get(env) or {}
-    raw_t = env_cfg.get("tracker") if "tracker" in env_cfg else config.get("tracker")
-    t_adapter = None if raw_t in ("none", False) else scopes_mod.adapter(raw_t)
-    v_adapter = config_mod.vcs(config, env).get("adapter") or "github"
-    return [(env, t_adapter, v_adapter)]
+    if found := definition.copies(defn, k):
+        for c in found:
+            own = c["tracker"] is not None or c["vcs"] is not None
+            out.append((c["env"], *_adapters(c if own else _effect_repository(definition.repositories(defn, c["env"])))))
+    else:
+        for env in definition.node_environments(defn, k) or [definition.default_environment(defn) or "default"]:
+            out.append((env, *_adapters(_effect_repository(definition.repositories(defn, env)),
+                                        scopes_mod.adapter(config.get("tracker")),
+                                        config_mod.vcs(config, env).get("adapter") or "github")))
+    return list(dict.fromkeys(out))
+
+
+def _declared_kinds(registry: plugins.Registry, t_adapter: str | None, v_adapter: str | None) -> tuple:
+    """(ticket effect kinds, pr effect kinds) the tracker and vcs adapters declare as `Effect`s: empty for an adapter
+    that is None, None for one no selected plugin provides (its error is reported elsewhere)."""
+    t_cls = registry.impl("tracker", t_adapter) if t_adapter else None
+    v_cls = registry.impl("vcs", v_adapter) if v_adapter else None
+    t_effects = tuple(getattr(t_cls, "effects", ()) or ())
+    if t_adapter is None:
+        ticket_kinds = set()
+    elif t_cls is None:
+        ticket_kinds = None
+    else:
+        delegated = (getattr(v_cls, "ticket_effects", ()) or ()) if getattr(t_cls, "delegates_to_vcs", False) else ()
+        ticket_kinds = {x.kind for x in (*t_effects, *delegated) if x.target == "ticket"}
+    if v_adapter is None:
+        pr_kinds = set()
+    elif v_cls is None:
+        pr_kinds = None
+    else:
+        v_effects = getattr(v_cls, "effects", ()) or ()
+        if any(x.target == "pr" for x in v_effects):
+            pr_declared = v_effects
+        else:  # a code host that leaves its PR writes to the tracker (github) names them as `pr_effects`
+            pr_declared = getattr(v_cls, "pr_effects", ()) or tuple(x for x in t_effects if x.target == "pr")
+        pr_kinds = {x.kind for x in pr_declared if x.target == "pr"}
+    return ticket_kinds, pr_kinds
+
+
+def _handles(kinds: set | None, kind: str) -> bool:
+    """Whether declared effect `kinds` (`_declared_kinds`; None: an unknown adapter, not checked here) handle `kind`."""
+    return kinds is None or kind in kinds or effects_mod.ANY in kinds
 
 
 def effect_errors(nodes: dict, config: dict, defn: dict | None = None) -> list[str]:
     """Check every outcome effect against the node environment's tracker/vcs `Effect` declarations and enabled
-    feature resolvers (`Plugin.effects`). Reports `unsupported-effect: nodes.<name> env <env>: <kind> on <target>: no handler`."""
+    feature resolvers (`Plugin.effects`). Reports `unsupported-effect: nodes.<name> env <env>: <kind> on <target>: no
+    handler`, and `ambiguous-binding` when an extra `systems:` instance could serve it too."""
     registry = plugins.registry(defn["factory"] if defn is not None else config)
     feat_triggers = registry.triggers()
-    cache, errs = {}, []
-
-    def handlers(t_adapter, v_adapter):
-        key = (t_adapter, v_adapter)
-        if key in cache:
-            return cache[key]
-        t_cls = registry.impl("tracker", t_adapter) if t_adapter else None
-        v_cls = registry.impl("vcs", v_adapter) if v_adapter else None
-        if t_adapter is None:
-            ticket_kinds = set()
-        elif t_cls is None:
-            ticket_kinds = None  # unknown tracker adapter already reported elsewhere
-        else:
-            t_declared = list(getattr(t_cls, "effects", ()) or ())
-            if getattr(t_cls, "delegates_to_vcs", False) and v_cls is not None:
-                t_declared += list(getattr(v_cls, "ticket_effects", ()) or ())
-            ticket_kinds = {x.kind for x in t_declared if x.target == "ticket"}
-        if v_adapter is None:
-            pr_kinds = set()
-        elif v_cls is None:
-            pr_kinds = None  # unknown vcs adapter already reported elsewhere
-        else:
-            v_declared = getattr(v_cls, "effects", ()) or ()
-            if any(x.target == "pr" for x in v_declared):
-                pr_declared = v_declared
-            else:
-                pr_declared = getattr(v_cls, "pr_effects", ()) or tuple(
-                    x for x in (getattr(t_cls, "effects", ()) or ()) if x.target == "pr")
-            pr_kinds = {x.kind for x in pr_declared if x.target == "pr"}
-        cache[key] = (ticket_kinds, pr_kinds)
-        return cache[key]
-
+    declared, errs = {}, []
     for k, n in (nodes.get("nodes") or {}).items():
         if n.get("enabled") is False:
             continue
@@ -820,7 +814,10 @@ def effect_errors(nodes: dict, config: dict, defn: dict | None = None) -> list[s
         if not node_effects:
             continue
         for env, t_adapter, v_adapter in _node_effect_targets(k, n, config, defn):
-            ticket_kinds, pr_kinds = handlers(t_adapter, v_adapter)
+            if (t_adapter, v_adapter) not in declared:
+                declared[(t_adapter, v_adapter)] = _declared_kinds(registry, t_adapter, v_adapter)
+            ticket_kinds, pr_kinds = declared[(t_adapter, v_adapter)]
+            own = {"ticket": (t_adapter, ticket_kinds), "pr": (v_adapter, pr_kinds)}  # the copy's own system per target
             for e in node_effects:
                 kind, tgt = systems.effect_op(e)
                 if not kind:
@@ -828,23 +825,14 @@ def effect_errors(nodes: dict, config: dict, defn: dict | None = None) -> list[s
                 tgt = e["on"] if e.get("on") in feat_triggers else tgt
                 if registry.effect(kind, tgt) is not None:
                     continue
+                own_adapter, own_kinds = own.get(tgt, (None, set()))
                 if systems.serving(config, "effects", kind, tgt):  # an extra instance handles it: `bind:` must pick when two can
-                    own = {"ticket": (t_adapter, ticket_kinds), "pr": (v_adapter, pr_kinds)}.get(tgt, (None, None))
-                    msg = systems.ambiguity(config, "effects", kind, tgt,
-                                            own[0] if own[1] and (kind in own[1] or effects_mod.ANY in own[1]) else None)
-                    if msg and f"ambiguous-binding: nodes.{k} env {env}: {msg}" not in errs:
+                    default = own_adapter if own_kinds and _handles(own_kinds, kind) else None
+                    if msg := systems.ambiguity(config, "effects", kind, tgt, default):
                         errs.append(f"ambiguous-binding: nodes.{k} env {env}: {msg}")
-                    continue
-                if tgt == "ticket":
-                    if ticket_kinds is None or kind in ticket_kinds or effects_mod.ANY in ticket_kinds:
-                        continue
-                elif tgt == "pr":
-                    if pr_kinds is None or kind in pr_kinds or effects_mod.ANY in pr_kinds:
-                        continue
-                msg = f"unsupported-effect: nodes.{k} env {env}: {kind} on {tgt}: no handler"
-                if msg not in errs:
-                    errs.append(msg)
-    return errs
+                elif not _handles(own_kinds, kind):
+                    errs.append(f"unsupported-effect: nodes.{k} env {env}: {kind} on {tgt}: no handler")
+    return list(dict.fromkeys(errs))
 
 
 def event_binding_errors(nodes: dict, config: dict, defn: dict | None) -> list[str]:
@@ -865,7 +853,7 @@ def event_binding_errors(nodes: dict, config: dict, defn: dict | None) -> list[s
 
 def main(argv: list[str]) -> int:
     """`factory deploy`: the `deploy --target <surface>` command of the surface `--target` names, else of the team's
-    (`surface_name`; `air` when the config names none, or cannot be read). `plan` is Air's: only it renders a plan."""
+    (`surfaces.selected`; `air` when the config names none, or cannot be read). `plan` is Air's: only it renders a plan."""
     argv = config_mod.pop_team(argv)
     names = None
     for flag in ("--surface", "--target"):  # `--target` is the deprecated name of `--surface`

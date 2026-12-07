@@ -61,8 +61,8 @@ def node_copies(defn: dict, name: str, n: dict, config: dict) -> list[dict]:
 
 def definition_copies(defn: dict, name: str, n: dict, config: dict) -> list[dict]:
     """ADR-0027: the automation copies of node `name` from `definition.copies`, in `node_copies`' shape plus the
-    copy's `env` and its tracker's trigger `filters`. A copy is named after its main repository when the node has
-    several, and after its environment too when two of them share that repository."""
+    copy's `env` and its `definition.copy_triggers` (`event`, `filters`, `ci`). A copy is named after its main
+    repository when the node has several, and after its environment too when two of them share that repository."""
     by_name = {definition.full_name(r["url"]).lower(): r for r in config["repositories"]}
 
     def repo_of(full: str) -> dict:
@@ -73,14 +73,11 @@ def definition_copies(defn: dict, name: str, n: dict, config: dict) -> list[dict
     for c in found:
         shared = sum(1 for x in found if x["main"] == c["main"]) > 1
         suffix = (f" {c['main'].split('/')[-1]}" if len(found) > 1 else "") + (f" {c['env']}" if shared else "")
-        contract = definition.contract(defn, "tracker", c["tracker"]) if c["tracker"] else None
-        ci = definition.ci_block(((defn["factory"].get("environments") or {}).get(c["env"]) or {}).get("ci"))
-        out.append({"env": c["env"], "repo": repo_of(c["main"]), "suffix": suffix, "ci": ci.get("workflow"),
+        out.append({"env": c["env"], "repo": repo_of(c["main"]), "suffix": suffix,
                     "additional": [{"repository": core.repository(repo_of(o)), "branch": repo_of(o)["default_branch"]}
                                    for o in c["additional"]],
                     "output": n.get("output", "read-only") if c["write"] else "read-only",
-                    "filters": contract.filters(c["tracker"]) if contract and hasattr(contract, "filters") else {},
-                    "event": contract.event if contract and hasattr(contract, "event") else None})
+                    **definition.copy_triggers(defn, c)})
     return out
 
 
@@ -114,6 +111,7 @@ def plan_air(nodes: dict, config: dict) -> dict:
     unscoped = set()  # environments some automation shares across the project
     scoped = []  # (env, node, repository) of the per-node automations and of the copies in another repository
     defn = core.team_definition()
+    surface = AirSurface()
     filter_hooks = plugins.registry(config).hook("deploy.trigger_filters")  # a copy's ticket triggers, narrowed to its repository
     # #1069: environments with their own trackers are the factory's projects; a node of the default environment runs
     # once per project, in its environment (FACTORY_ENV), and the gate takes only that environment's tickets
@@ -141,24 +139,23 @@ def plan_air(nodes: dict, config: dict) -> dict:
             scope = copy_["repo"] if copy_ and copy_["suffix"] and not adopted else None
             agent, _, model = air[tier].partition("/")
             trig = []
-            surface = AirSurface()
             spec = core.node_spec(name, n, config, tier, None, nodes)
             narrow = {k: v for hook in filter_hooks for k, v in hook(config, scope).items()} if scope else {}
             for t in n["triggers"]:
                 if str(t) == "manual":
                     continue
                 t = (copy_ or {}).get("event")(t) if (copy_ or {}).get("event") else t  # ADR-0027: the copy's tracker
-                native = core.native_trigger(t, None, bot if aname.startswith(core.BOT_FILTERED) else None, None,
-                                             scope["name"] if scope else None, repo_tags, bot, schedules=scheds,
+                native = core.native_trigger(t, pr_author=bot if aname.startswith(core.BOT_FILTERED) else None,
+                                             repo=scope["name"] if scope else None, repo_tags=repo_tags,
+                                             bot_login=bot, schedules=scheds,
                                              ci_workflow=(copy_ or {}).get("ci"))  # #1259: the CI of the copy's own environment
                 if native is None:
                     raise ValueError(f"unsupported-trigger: nodes.{name}: {t!r} has no Air trigger")
                 if project:
                     native = core.scope_filter(native, trackers[project])
-                more = {**narrow.get(native.get("source"), {}),
-                        **(((copy_ or {}).get("filters") or {}).get(native.get("source")) or {})}
-                if more:
-                    native = {**native, "filters": {**native.get("filters", {}), **more}}
+                source = native.get("source")
+                native = core.with_filters(native, {**narrow.get(source, {}),
+                                                    **(((copy_ or {}).get("filters") or {}).get(source) or {})})
                 if (compiled := surface.trigger(native)) is None:
                     raise ValueError(f"unsupported-trigger: nodes.{name}: {t!r} has no Air trigger")
                 trig.append(compiled)

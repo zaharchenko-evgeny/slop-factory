@@ -217,18 +217,17 @@ def _named(value):
 def implied(config):
     """The plugins a config turns on by naming a system, a surface or an agent runner (github when none is named)."""
     config = config or {}
+    surface, envs = config.get("surface"), config.get("environments")
+    env_blocks = [e for e in (envs.values() if isinstance(envs, dict) else []) if isinstance(e, dict)]
     names = [("tracker", _named(config.get("tracker")) or "github-issues"),
              ("vcs", _named(config.get("vcs") or config.get("code_host")) or "github"),
-             *(("surface", n) for n in (config.get("surface") if isinstance(config.get("surface"), list) else [config.get("surface")])),
+             *(("surface", n) for n in (surface if isinstance(surface, list) else [surface])),
              *(("surface", v.get("type", k)) for k, v in (config.get("surfaces") or {}).items() if isinstance(v, dict)),
              *(("executor", v.get("type", k)) for k, v in (config.get("executors") or {}).items() if isinstance(v, dict))]
-    envs = config.get("environments")
-    names += [("vcs", _named(e.get("vcs"))) for e in (envs.values() if isinstance(envs, dict) else [])
-              if isinstance(e, dict) and e.get("vcs")]
-    names += [("tracker", _named(e.get("tracker")) or "github-issues") for e in (envs.values() if isinstance(envs, dict) else [])
-              if isinstance(e, dict) and isinstance(e.get("tracker"), dict)]  # an environment's own tracker (#1069)
-    repos = [r for e in (envs.values() if isinstance(envs, dict) else []) if isinstance(e, dict)
-             for r in e.get("repositories") or [] if isinstance(r, dict)]
+    names += [("vcs", _named(e["vcs"])) for e in env_blocks if e.get("vcs")]
+    names += [("tracker", _named(e["tracker"]) or "github-issues") for e in env_blocks
+              if isinstance(e.get("tracker"), dict)]  # an environment's own tracker (#1069)
+    repos = [r for e in env_blocks for r in e.get("repositories") or [] if isinstance(r, dict)]
     names += [(kind, _named(r.get(kind))) for r in repos for kind in ("tracker", "vcs")
               if r.get(kind) not in (None, "none", False)]  # a repository's own tracker or vcs (ADR-0027)
     names += [("tracker", _named(p.get("tracker")) or "github-issues") for p in config.get("ticket_places") or []
@@ -291,9 +290,6 @@ class Registry:
 
     def is_on(self, name):
         return name in self.plugins
-
-    def owner(self, key, of=None):
-        return owner(key, of)
 
     def event_owner(self, key, preferred=None):
         """`event_owner` among every plugin, the selected ones first (or `preferred`)."""

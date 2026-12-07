@@ -869,12 +869,7 @@ def bound_system(config, e, built):
     if route.instance is None:
         return None
     if route.instance not in built:
-        found = systems_mod.resolve(config, route.block["use"])
-        if found is None:
-            raise Bad(f"bind.effects.{e['kind']}: {route.instance!r} is no selected system")
-        slot, impl, plugin = found
-        made = config_mod.load_plugin_config(plugin, slot, impl, {k: v for k, v in route.block.items() if k != "use"},
-                                             config_mod.Context(instance=route.instance))
+        made = systems_mod.load(config, route.instance)
         if isinstance(made, list):
             raise Bad(f"bind.effects.{e['kind']}: " + "; ".join(made))
         built[route.instance] = made

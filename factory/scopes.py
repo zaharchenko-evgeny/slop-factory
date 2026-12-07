@@ -2,8 +2,8 @@
 
 An environment may name its own tracker, `environments.<env>.tracker: {adapter, ..., scope}`: a project of the factory.
 Unset keys come from the top-level `tracker` when the adapters match; with another adapter only the factory's own keys
-(stages, labels, ...) carry over, never the system's (`config.ADAPTER_SETTINGS`). `scope` is the environment's share of that
-tracker, in the tracker's terms: `{label}` on github-issues (the ticket carries the label), `{field, value}` on youtrack
+(stages, labels, ...) carry over, never the adapter's settings (`config.split_block`). `scope` is the environment's
+share of that tracker, in the tracker's terms: `{label}` on github-issues (the ticket carries the label), `{field, value}` on youtrack
 (the ticket's custom field holds the value; `type` is the field's YouTrack type, used when a ticket is created). A
 ticket inside no environment's scope is no environment's: the gate leaves it alone. A team with no environment tracker
 has none of this: its one top-level tracker, as before.

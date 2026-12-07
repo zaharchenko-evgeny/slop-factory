@@ -192,16 +192,16 @@ def load_plugin_config(plugin, slot, name, raw, ctx, build=True):
     if not spec:
         return [f"bad-setting: {where}: plugin {plugin.name} provides no {slot} {name}"]
     cls = plugins.load(spec)
-    fields = {k: p for k, p in inspect.signature(cls).parameters.items()
-              if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)}
-    open_ended = any(p.kind == p.VAR_KEYWORD for p in inspect.signature(cls).parameters.values())
+    signature = inspect.signature(cls)
+    fields = {k: p for k, p in signature.parameters.items() if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)}
+    open_ended = any(p.kind == p.VAR_KEYWORD for p in signature.parameters.values())
     errs = [f"bad-setting: {where}.{k}: {name} has no such setting" for k in raw if k not in fields and not open_ended]
     errs += [f"missing-setting: {where}.{k}: {name} needs it" for k, p in fields.items()
              if p.default is p.empty and k not in raw]
     if errs:
         return errs
     try:
-        inspect.signature(cls).bind(**raw)
+        signature.bind(**raw)
     except TypeError as e:
         return [f"bad-setting: {where}: {e}"]
     return cls(**raw) if build else []

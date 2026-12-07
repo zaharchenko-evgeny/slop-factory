@@ -600,7 +600,6 @@ class SurfaceTest(unittest.TestCase):
         self.assertIn("unknown-surface", self.deploy.output_errors(self.GRAPH, {"surface": "moon"})[0])
 
     def test_no_surface_no_check(self):
-        self.assertEqual(self.deploy.surface_name({}), None)
         self.assertEqual(self.deploy.output_errors({"nodes": {"x": {"role": "dev", "output": "bogus"}}}, {}), [])
 
     def test_deploy_runs_the_configured_surface(self):

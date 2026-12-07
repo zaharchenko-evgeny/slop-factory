@@ -15,6 +15,7 @@ that can still serve one operation in one copy and target with no `bind:` entry 
 
 - `instances(config)`: {name: {"use", ...settings}} of the well-formed `systems:` entries.
 - `resolve(config, use)`: (slot, implementation, plugin) a selected plugin provides for `use`, else None.
+- `load(config, name)`: extra instance `name` built by its plugin's loader, else its error lines.
 - `errors(config)`: the `factory validate` lines of `systems:` and `bind:` (settings by the plugin's loader).
 - `effect_op(effect)` / `route(config, copy, kind, op, target)`: an effect's operation and target, and its `Route`.
 - `serving` / `ambiguity` / `event_ambiguity`: which extra instances serve an operation, and the ambiguity lines.
@@ -25,7 +26,7 @@ import config as config_mod
 import effects
 import plugins
 
-SLOTS = ("tracker", "vcs", "notifier", "log")  # the slots an extra instance may fill
+INSTANCE_SLOTS = ("tracker", "vcs", "notifier", "log")  # the slots an extra instance may fill
 KINDS = ("effects", "events")  # what `bind:` routes: effect kinds, workflow event keys
 DEFAULT_SLOT = {"ticket": "tracker", "pr": "vcs", "repo": "vcs"}  # the copy's own system that serves a target
 
@@ -49,22 +50,37 @@ def instances(config):
 def resolve(config, use):
     """(slot, implementation, plugin) of `use` among the selected plugins: an implementation name, else the name of a
     plugin that provides exactly one; None when `use` is neither or is ambiguous."""
-    found = [(slot, impl, p) for p in plugins.registry(config).plugins.values() for slot in SLOTS
-             for impl in p.provides.get(slot) or {} if impl == use]
-    if not found and use in plugins.registry(config).plugins:
-        p = plugins.registry(config).plugins[use]
-        found = [(slot, impl, p) for slot in SLOTS for impl in p.provides.get(slot) or {}]
+    def provided(plugin):
+        return [(slot, impl, plugin) for slot in INSTANCE_SLOTS for impl in plugin.provides.get(slot) or {}]
+
+    selected = plugins.registry(config).plugins
+    found = [x for p in selected.values() for x in provided(p) if x[1] == use]
+    if not found and use in selected:
+        found = provided(selected[use])
     return found[0] if len(found) == 1 else None
+
+
+def load(config, name, build=True):
+    """Extra instance `name` of `systems:`, built from its settings by its plugin (`config.load_plugin_config`), else
+    its error lines. `build=False` (`factory validate`) only binds the settings to the constructor's signature."""
+    entry = instances(config)[name]
+    if (found := resolve(config, entry["use"])) is None:
+        return [f"{name!r} is no selected system"]
+    slot, impl, plugin = found
+    settings = {k: v for k, v in entry.items() if k != "use"}
+    return config_mod.load_plugin_config(plugin, slot, impl, settings, config_mod.Context(instance=name), build=build)
 
 
 def _use_error(config, name, use):
     """Why `use` of instance `name` is no selected implementation: module-off for a known one whose plugin is off."""
-    for slot in SLOTS:
-        if use in plugins.implied_names(slot) and not plugins.registry(config).is_on(plugins.implied_names(slot)[use]):
-            return plugins.refusal(f"systems.{name}.use", use, plugins.implied_names(slot)[use])
-    if use in plugins.discovered() and not plugins.registry(config).is_on(use):
-        return plugins.refusal(f"systems.{name}.use", use, use)
-    return f"unknown-system: systems.{name}.use: {use}: no selected plugin provides one such system"
+    registry, where = plugins.registry(config), f"systems.{name}.use"
+    for slot in INSTANCE_SLOTS:
+        owner = plugins.implied_names(slot).get(use)
+        if owner and not registry.is_on(owner):
+            return plugins.refusal(where, use, owner)
+    if use in plugins.discovered() and not registry.is_on(use):
+        return plugins.refusal(where, use, use)
+    return f"unknown-system: {where}: {use}: no selected plugin provides one such system"
 
 
 def errors(config, where="factory.yaml"):
@@ -76,13 +92,11 @@ def errors(config, where="factory.yaml"):
     for name, entry in (systems.items() if isinstance(systems, dict) else ()):
         if name not in instances(config):
             errs.append(f"bad-system: systems.{name}: a mapping with `use: <plugin or system>`")
-        elif (found := resolve(config, entry["use"])) is None:
+        elif resolve(config, entry["use"]) is None:
             errs.append(_use_error(config, name, entry["use"]))
         else:
-            slot, impl, plugin = found
-            settings = {k: v for k, v in entry.items() if k != "use"}
-            built = config_mod.load_plugin_config(plugin, slot, impl, settings, config_mod.Context(instance=name), build=False)
-            errs += built if isinstance(built, list) else []
+            checked = load(config, name, build=False)  # a plugin's own loader may build it anyway
+            errs += checked if isinstance(checked, list) else []
     if bind is not None and not isinstance(bind, dict):
         errs.append(f"bad-bind: {where}: `bind` is {{effects: {{op: instance}}, events: {{op: instance}}}}")
     for kind, ops in (bind.items() if isinstance(bind, dict) else ()):
@@ -150,12 +164,13 @@ def ambiguity(config, kind, op, target, default):
 def event_ambiguity(config, key, tracker, vcs):
     """`ambiguity` of workflow event `key` in a copy whose tracker and vcs are the adapters `tracker` and `vcs`: the
     copy's own system is the one whose plugin owns the key, the target the slot it fills; None when none owns it."""
-    chosen = [plugins.implied_names(slot).get(name) for slot, name in (("tracker", tracker), ("vcs", vcs)) if name]
-    own = next(((slot, name) for slot, name in (("tracker", tracker), ("vcs", vcs))
-                if name and plugins.implied_names(slot).get(name) == plugins.event_owner(key, chosen)), None)
-    if own is None:
+    copy_systems = [(slot, name) for slot, name in (("tracker", tracker), ("vcs", vcs)) if name]
+    owner = plugins.event_owner(key, [plugins.implied_names(slot).get(name) for slot, name in copy_systems])
+    own = next(((slot, name) for slot, name in copy_systems if plugins.implied_names(slot).get(name) == owner), None)
+    if own is None or bound(config, "events", key):
         return None
-    names = [n for n in serving(config, "events", key) if resolve(config, instances(config)[n]["use"])[0] == own[0]]
-    if bound(config, "events", key) or not names:
+    slot, name = own
+    names = [n for n in serving(config, "events", key) if resolve(config, instances(config)[n]["use"])[0] == slot]
+    if not names:
         return None
-    return f"{key} on {own[0]}: {', '.join([own[1], *names])} can all serve it; name one under `bind.events.{key}`"
+    return f"{key} on {slot}: {', '.join([name, *names])} can all serve it; name one under `bind.events.{key}`"

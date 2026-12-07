@@ -175,20 +175,14 @@ def plan_local(nodes, config, surface=None):
         for automation, tier_arg, tier, focus in deploy_mod.variants(name, n, config["roles"], agents.get(name)):
             triggers, scheds = [], []
             for t in raw:
-                if str(t).startswith("schedule "):
-                    sname = str(t)[9:]
-                    cron = (graph_scheds.get(sname) or {}).get("cron")
-                    if not cron:  # a schedule without a cron never fires; do not run it every minute
-                        continue
-                    native = {"source": "schedule", "type": "cron", "filters": {}, "name": sname,
-                              "cron": cron, "timezone": "UTC"}
-                    if surf.trigger(native) is not None:
-                        scheds.append(sname)
+                native = deploy_mod.native_trigger(t, tier=tier_arg, focus=focus, schedules=graph_scheds)
+                compiled = surf.trigger(native) if native is not None else None
+                if compiled is None:  # unsupported here, or a schedule without a cron (it never fires)
+                    continue
+                if compiled["triggerType"] == "SCHEDULED":
+                    scheds.append(compiled["name"])
                 else:
-                    native = deploy_mod.native_trigger(t, tier_arg, None, focus)
-                    compiled = surf.trigger(native) if native is not None else None
-                    if compiled is not None:
-                        triggers.append(compiled)
+                    triggers.append(compiled)
             if triggers or scheds:
                 out.append({"automation": automation, "node": name, "role": n["role"], "tier": tier, "focus": focus,
                             "schedules": scheds, "triggers": triggers, "output": n.get("output", "read-only")})

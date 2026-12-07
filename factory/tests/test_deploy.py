@@ -78,7 +78,7 @@ def definition_plan(edit_factory=None, edit_workflow=None, source="fixtures/slop
 def air_trigger(text, tier=None, **place):
     """The Air trigger of a trigger string: the shared native compiler, then the Air surface's `trigger()`."""
     from factory_plugins.air.surface import AirSurface
-    return AirSurface().trigger(deploy.native_trigger(text, tier, **place))
+    return AirSurface().trigger(deploy.native_trigger(text, tier=tier, **place))
 
 
 def plan_labels(plan):

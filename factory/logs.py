@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlsplit
 
 import plugins
-from ports.log import RunLogContext
 
 LOG = logging.getLogger("factory.logs")
 METADATA_KEYS = ("environment", "repository", "branch", "stage", "harness", "run_url")
@@ -62,27 +61,34 @@ def redact(text, secrets):
 
 
 def _scalar(value, secrets):
-    return redact(value, secrets) if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
+    """A metadata or context value a sink may see: text redacted, a number, bool or None as is; anything else None."""
+    if isinstance(value, str):
+        return redact(value, secrets)
+    return value if value is None or isinstance(value, (int, float, bool)) else None
+
+
+def _text(name, content):
+    """The text of run file `name` when its type is supported (`TEXT_EXTENSIONS`, UTF-8), else None."""
+    if not name.lower().endswith(TEXT_EXTENSIONS):
+        return None
+    try:
+        return content.decode("utf-8") if isinstance(content, bytes) else content
+    except UnicodeDecodeError:
+        return None
 
 
 def export(run, files, secrets):
     """(the run context a sink may see, {name: redacted text}, [log-skipped lines])."""
     metadata = {k: _scalar(v, secrets) for k, v in (run.metadata or {}).items() if k in METADATA_KEYS}
-    safe = dataclasses.replace(run, metadata={k: v for k, v in metadata.items() if v is not None})
-    safe = dataclasses.replace(safe, **{f.name: _scalar(getattr(safe, f.name), secrets)
-                                        for f in dataclasses.fields(safe) if f.name != "metadata"})
+    context = {f.name: _scalar(getattr(run, f.name), secrets) for f in dataclasses.fields(run) if f.name != "metadata"}
+    safe = dataclasses.replace(run, metadata={k: v for k, v in metadata.items() if v is not None}, **context)
     out, skipped = {}, []
     for name, content in files.items():
         shown = redact(name, secrets)
-        if not name.lower().endswith(TEXT_EXTENSIONS):
+        if (text := _text(name, content)) is None:
             skipped.append(f"log-skipped: {shown}: unsupported type")
-            continue
-        try:
-            text = content.decode("utf-8") if isinstance(content, bytes) else content
-        except UnicodeDecodeError:
-            skipped.append(f"log-skipped: {shown}: unsupported type")
-            continue
-        out[shown] = redact(text, secrets)
+        else:
+            out[shown] = redact(text, secrets)
     return safe, out, skipped
 
 
