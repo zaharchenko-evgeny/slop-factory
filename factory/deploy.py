@@ -362,7 +362,11 @@ def mcp_connectors(n: dict, config: dict, focus: str | None) -> list[str]:
 
 def agent_prompt(name: str, n: dict, config: dict, aname: str, focus: str | None,
                  main_repository: dict | None = None, tier: str | None = None,
-                 tracker_repository: str | None = None) -> str:
+                 tracker_repository: str | None = None, payload: str | None = None,
+                 ticket: str | None = None) -> str:
+    """The prompt of one run. `payload` is the run's event file and `ticket` its ticket (a local run): a local run
+    starts from that file, so the agent never has to guess the ticket from `.factory/begin.json` (a shared
+    checkout keeps the last run's copy there)."""
     role = n["role"]
     servers = mcp_connectors(n, config, focus)
     who = f"You are the {role} of {project_name(config)}" + (f" ({focus} focus)" if focus else "") + "."
@@ -393,11 +397,19 @@ def agent_prompt(name: str, n: dict, config: dict, aname: str, focus: str | None
     copy_hint = ("" if not arg else
                  " Copy only that branch name; never write the payload or any JSON." if "--branch" in arg else
                  " Copy only that one number; never write the payload or any JSON.")
+    if payload:  # a local run: the loop hands the agent its own event file
+        source = f"the ticket ({ticket})" if ticket else "the ticket"
+        arg = f" {payload}"
+        started = (f"1. Run `{command_prefix}factory begin {aname}{arg}`. That file is this run's event, the only source "
+                   f"of {source}; never take the ticket from `.factory/begin.json` or another run's files. It prints the "
+                   "facts and the branch or PR head. If it exits 10 the node must not act: report the reason and stop.\n")
+    else:
+        started = (f"1. Run `{command_prefix}factory begin {aname}{arg}`.{copy_hint} "
+                   "It prints the ticket, the facts and the branch or PR head. "
+                   "If it exits 10 the node must not act: report the reason and stop.\n")
     return (f"{who}\n\n{checkout}{text}\n\n## Your skills\n\n{skills}\n\n{mcp}## This step\n\n{this_step(n, focus)}\n\n"
             "## How you start and finish\n\n"
-            f"1. Run `{command_prefix}factory begin {aname}{arg}`.{copy_hint} "
-            "It prints the ticket, the facts and the branch or PR head. "
-            "If it exits 10 the node must not act: report the reason and stop.\n"
+            + started +
             "2. Do the role's work. As the last thing you do, report one outcome above with `factory end <outcome>` "
             "and the data it needs, as the `factory-step` skill describes.")
 

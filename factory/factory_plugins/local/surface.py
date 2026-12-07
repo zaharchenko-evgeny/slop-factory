@@ -551,7 +551,29 @@ def publish(run, config, entry, out, ticket, branch, name, repos, git_dir, ref):
 
 BOX = {"work": "/work", "repos": "/repos", "engine": "/opt/factory/engine", "team": "/opt/factory/team",
        "home": "/home/factory"}  # where an isolated executor's sandbox keeps what the host copies in
-STAGE_IGNORE = shutil.ignore_patterns(".git", ".factory", ".venv", "node_modules", "__pycache__", "build", "dist", "*.egg-info")
+STAGE_IGNORE = shutil.ignore_patterns(".git", ".factory", ".venv", "node_modules", "__pycache__", "build", "dist",
+                                    "*.egg-info", ".*cache", ".pi", ".idea", ".unipi", ".junie")  # agent state stays home
+ENGINE_DIRS = ("factory_plugins", "plugins", "ports", "factory_ui")  # an installed engine's code is flat beside cli.py
+
+
+def stage_engine(stage):
+    """The engine code where the box's `factory` shim runs it, `<engine>/factory/cli.py`.
+
+    `engine_root()` is the shipped data (engine/, docs/, skills/): a checkout also holds the package directory, but an
+    installed tool has its modules flat beside `cli.py`, so they are gathered under the package name the shim names.
+    """
+    pkg = Path(stage) / "engine" / "factory"
+    if (pkg / "cli.py").is_file():
+        return  # engine_root() is a checkout: its copy already holds the package
+    if (ENGINE / "factory" / "cli.py").is_file():
+        shutil.copytree(ENGINE / "factory", pkg, ignore=STAGE_IGNORE)
+        return
+    pkg.mkdir(parents=True)
+    for p in ENGINE.iterdir():
+        if p.is_file() and p.suffix == ".py":
+            shutil.copy2(p, pkg / p.name)
+        elif p.is_dir() and p.name in ENGINE_DIRS:
+            shutil.copytree(p, pkg / p.name, ignore=STAGE_IGNORE)
 
 
 def _gh_cli_token(run=subprocess.run):
@@ -656,6 +678,7 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
     primary = next(r["name"] for r in config["repositories"] if r.get("role") == "primary")
     pr, issue = payload.get("pull_request") or {}, payload.get("issue") or {}
     ticket = ticket_from_ref((pr.get("head") or {}).get("ref")) or issue.get("number") or pr.get("number") or "schedule"
+    repos, primary = workspace_repositories(config, ticket)
     harness = role_harness(config, node["role"], entry["focus"], entry["tier"])
     rn, write = runner(harness, config), entry["output"] in WRITE_OUTPUTS
     ex_opts = getattr(ex, "options", {}) or {}
@@ -673,8 +696,10 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
         sources = role_skill_entries(node["role"], fetcher=team_setup.fetch if run is subprocess.run else None)
     except (RuntimeError, ValueError, OSError) as e:
         return f"setup failed: {e}"[-300:]
-    rid = f"{ticket}-{int(time.time())}-{next(_RUN_SEQ)}"
-    runs = Path(".factory/runs") / rid
+    # one sandbox per ticket: its clones and worktrees serve the ticket's next node too (`prepare` reuses it).
+    # shortcut: two nodes of one ticket at once would share them, so `max_parallel` > 1 is unsafe per ticket.
+    rid = f"{ticket}"
+    runs = Path(".factory/runs") / f"{rid}-{next(_RUN_SEQ)}"
     log_path = runs / "harness.log"
     env_name = node.get("env")
     extra_allow = tuple(dict.fromkeys([*getattr(rn, "api_hosts", ()), *_env_domains(config, env_name)]))
@@ -707,6 +732,7 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             shutil.copytree(config_mod.engine_root(), stage / "engine", ignore=STAGE_IGNORE)
+            stage_engine(stage)
             shutil.copytree(config_mod.team_root(), stage / "team", ignore=STAGE_IGNORE)
             skills_dir = stage / "skills"
             skills_dir.mkdir()
@@ -753,6 +779,9 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
                 return f"checkout failed: {(got.stderr or got.stdout).strip()[-300:]}" if got.returncode else ""
 
             def add_tree(name, start, branch=None):
+                # a reused sandbox keeps the ticket's worktrees: drop this run's stale one before adding it again
+                box(["sh", "-c", 'git -C "$1" worktree remove --force "$2" 2>/dev/null; rm -rf "$2"; '
+                     'git -C "$1" worktree prune', "sh", f"{box_paths['repos']}/{name}", tree(name)])
                 made = box(["git", "-C", f"{box_paths['repos']}/{name}", "worktree", "add", "--detach", tree(name), start])
                 if made.returncode:
                     return f"checkout failed: {(made.stderr or made.stdout).strip()[-300:]}"
@@ -814,7 +843,8 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
                     box(["sh", "-c", f'cd {shlex.quote(tree(primary))} && ex="$(git rev-parse --git-path info/exclude)" && '
                          f'mkdir -p "$(dirname "$ex")" && grep -qxF ".mcp.json" "$ex" 2>/dev/null || echo ".mcp.json" >> "$ex"'])
             others = "".join(f"\n- `{n}`: `{tree(n)}`" for n in names if n != primary)
-            prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"]) + _local_workspace_note(
+            prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"],
+                                             payload=event_dst, ticket=ticket) + _local_workspace_note(
                 box_paths["team"], rn.skill_dir, others, isolated=True)
             target = f"{tree(primary)}/{rn.skill_dir}"
             ex.put(handle, skills_dir, target)
@@ -865,6 +895,44 @@ def run_isolated(entry, payload, state, config, node, event, run, ex):
             ex.teardown(handle)
 
 
+def ticket_place(config, ticket, run=None, cache=None):
+    """`(key, [repository names])` of the ticket's ticket place (ADR-0027, `ticket_places`), its writable repository
+    first; None when the team has one repository set for every ticket.
+
+    Air compiles one automation per environment copy; the local loop keeps one automation per node and asks instead,
+    per run, which place holds the ticket — so a `Subsystem: Harbor` ticket is worked on in a harbor-infra worktree.
+    The lookup reads the trackers (one `in_scope` call per scoped place), hence `cache`: {ticket: answer} per poll.
+    """
+    if cache is not None and ticket in cache:
+        return cache[ticket]
+    found = None
+    if config.get("ticket_places"):
+        import gate
+        import scopes
+        envs, repos = gate.place_keys(config)
+        try:
+            key = scopes.ScopedTracker(config, gate.place_systems, None, envs, repos).env_of(ticket)
+        except (RuntimeError, ValueError, OSError):
+            key = None
+        found = (key, repos[key]) if key else None
+    if cache is not None:
+        cache[ticket] = found
+    return found
+
+
+def workspace_repositories(config, ticket, cache=None):
+    """{name: repository} of the ticket's place, its writable repository first (the run's `primary`), and that
+    primary's name. Falls back to the definition's one repository set (jbeval, the first environment)."""
+    all_repos = {r["name"]: r for r in config["repositories"]}
+    full = {"/".join(r["url"].rstrip("/").split("/")[-2:]).lower(): r["name"] for r in config["repositories"]}
+    default = next(r["name"] for r in config["repositories"] if r.get("role") == "primary")
+    place = ticket_place(config, ticket, cache=cache)
+    if not place:
+        return all_repos, default
+    names = [n for n in (full.get(x.lower(), x) for x in place[1]) if n in all_repos]
+    return ({n: all_repos[n] for n in names} or all_repos, names[0] if names else default)
+
+
 def run_event(entry, payload, state, config, graph, run):
     """Air's part of one node run on this laptop; the gate decides everything else."""
     event = Path(".factory/local/events") / f"{entry['automation']}-{os.getpid()}-{next(_RUN_SEQ)}.json"
@@ -882,6 +950,7 @@ def run_event(entry, payload, state, config, graph, run):
         primary = next(r["name"] for r in config["repositories"] if r.get("role") == "primary")
         pr, issue = payload.get("pull_request") or {}, payload.get("issue") or {}
         ticket = ticket_from_ref((pr.get("head") or {}).get("ref")) or issue.get("number") or pr.get("number") or "schedule"
+        repos, primary = workspace_repositories(config, ticket, cache=state.setdefault("places", {}))
         trees = {primary: (WORKTREES / str(ticket) / primary).resolve()}
         sh(run, ["git", "-C", state["checkouts"][primary], "fetch", "--quiet", "origin"])
         error = worktree(run, state["checkouts"][primary], trees[primary], f"origin/{repos[primary]['default_branch']}")
@@ -932,7 +1001,8 @@ def run_event(entry, payload, state, config, graph, run):
         model = local_model(config, entry["tier"])
         harness = role_harness(config, node["role"], entry["focus"], entry["tier"])
         rn = runner(harness, config)
-        prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"]) + _local_workspace_note(
+        prompt = deploy_mod.agent_prompt(entry["node"], node, config, entry["automation"], entry["focus"],
+                                         payload=str(event.resolve()), ticket=ticket) + _local_workspace_note(
             state["factory"], rn.skill_dir, others, isolated=False)
         install_skills(run, node["role"], harness, trees[primary], sources=sources)
         done = ex.exec(None, rn.command(prompt, model, write, isolated=False), cwd=trees[primary],

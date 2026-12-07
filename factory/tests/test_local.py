@@ -169,6 +169,44 @@ class LocalDeployTest(unittest.TestCase):
         self.assertIn("warning: executor sbx: secrets_mode=env passes secrets via `sbx exec -e`", out)
 
 
+class WorkspaceTest(unittest.TestCase):
+    """A run's workspace follows the ticket's place (ADR-0027), not the definition's one repository set."""
+
+    CONFIG = {"repositories": [{"name": "a", "role": "primary", "url": "https://github.com/o/a"},
+                               {"name": "b", "role": "project", "url": "https://github.com/o/b"}]}
+
+    def test_a_ticket_of_another_place_runs_in_that_place_s_repositories(self):
+        with unittest.mock.patch.object(local, "ticket_place", lambda c, t, run=None, cache=None: ("place:o/b", ["o/b", "o/a"])):
+            repos, primary = local.workspace_repositories(self.CONFIG, "LME-7")
+        self.assertEqual(list(repos), ["b", "a"])
+        self.assertEqual(primary, "b")  # the place's writable repository, not the definition's primary
+
+    def test_without_places_the_default_primary_stands(self):
+        with unittest.mock.patch.object(local, "ticket_place", lambda c, t, run=None, cache=None: None):
+            repos, primary = local.workspace_repositories({**self.CONFIG, "ticket_places": [{}]}, "7")
+        self.assertEqual((list(repos), primary), (["a", "b"], "a"))
+
+    def test_the_place_lookup_is_cached_per_poll(self):
+        import gate as gate_mod
+        import scopes as scopes_mod
+        builds = []
+
+        class Scoped:
+            def __init__(self, *a, **k):
+                builds.append(a)
+
+            def env_of(self, ticket):
+                return "place:o/b"
+
+        config = {**self.CONFIG, "ticket_places": [{"repository": "o/b"}]}
+        with unittest.mock.patch.object(gate_mod, "place_keys", lambda c: ({"place:o/b": {}}, {"place:o/b": ["b", "a"]})), \
+             unittest.mock.patch.object(scopes_mod, "ScopedTracker", Scoped):
+            cache = {}
+            self.assertEqual(local.ticket_place(config, "LME-7", cache=cache), ("place:o/b", ["b", "a"]))
+            self.assertEqual(local.ticket_place(config, "LME-7", cache=cache), ("place:o/b", ["b", "a"]))
+        self.assertEqual(len(builds), 1)  # one tracker build per ticket per poll
+
+
 class PlanLocalTest(unittest.TestCase):
     def test_event_nodes_only(self):
         graph = {"nodes": {
@@ -324,7 +362,9 @@ class RunLocalTest(unittest.TestCase):
         self.assertEqual(kinds, ["begin", "harness", "push", "pr-create"])
         harness = next(a for k, a in gh.calls if k == "harness")
         self.assertIn("acceptEdits", harness)
-        self.assertIn("`factory begin implement-medium --issue <the issue number>`", harness[2])  # the Air prompt
+        self.assertIn("`factory begin implement-medium /", harness[2])  # a local run names its own event file
+        self.assertIn("the ticket (7)", harness[2])
+        self.assertIn("never take the ticket from `.factory/begin.json`", harness[2])
         self.assertIn(["-B", "ez/7-add-x"], [a[a.index("-B"):a.index("-B") + 2] for k, a in gh.calls if k == "checkout" and "-B" in a])
         create = next(a for k, a in gh.calls if k == "pr-create")
         self.assertEqual(create[create.index("--head") + 1], "ez/7-add-x")

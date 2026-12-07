@@ -25,8 +25,27 @@ DEFAULT_ALLOW = ("github.com", "api.github.com")
 SECRET_SERVICES = {"GITHUB_TOKEN": "github", "ANTHROPIC_API_KEY": "anthropic", "OPENAI_API_KEY": "openai"}
 SENTINEL_KEYS = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}  # shell sandboxes do not export these; proxy swaps header
 NAME_EPOCH_RE = re.compile(rf"^{PREFIX}[^-]+-(\d{{10,}})(?:-[\w.-]+)?$")
+HOST_ALIAS = "host.docker.internal"  # how a sandbox names the host's loopback
+HOST_ALIAS_FILES = {"models.json"}  # a provider map may name a proxy on the host's 127.0.0.1
 _BUILD_LOCK = threading.Lock()
 _PUT_SEQ = itertools.count(1)
+
+
+def _host_alias_file(path):
+    """A staged copy of a provider map (`models.json`) that names the host's loopback as HOST_ALIAS, else None.
+
+    A sandbox has its own `127.0.0.1`, so a provider on the host (the JetBrains Central proxy, a local Ollama) is
+    reachable only through the host alias, which `prepare` allows. Any other file is copied unchanged.
+    """
+    if path.name not in HOST_ALIAS_FILES or not path.is_file():
+        return None
+    text = path.read_text(errors="replace")
+    fixed = re.sub(r"(?<![\w.])(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/\"'])", HOST_ALIAS, text)
+    if fixed == text:
+        return None
+    staged = Path(tempfile.mkdtemp(prefix="factory-host-alias-")) / path.name
+    staged.write_text(fixed)
+    return staged
 
 
 def _decode(data):
@@ -97,6 +116,7 @@ class Executor:
 
     def __init__(self, options=None, run=subprocess.run):
         self.options, self.run = options or {}, run
+        self._used = set()  # the sandboxes this process serves a ticket with: reused, so `reconcile` spares them
 
     def sbx(self, *args, **kw):
         return self.run(["sbx", *args], capture_output=True, text=True, **kw)
@@ -130,6 +150,14 @@ class Executor:
 
     def prepare(self, run_id, extra_allow=()):
         o, name = self.options, f"{PREFIX}{run_id}"
+        hosts = ",".join(dict.fromkeys([*DEFAULT_ALLOW, *((o.get("network") or {}).get("allow") or []), *extra_allow]))
+        if self.options.get("reuse") and self._exists(name):
+            # the sandbox of this ticket from an earlier node: its clones and worktrees are already there
+            self._used.add(name)
+            allowed = self.sbx("policy", "allow", "network", hosts, "--sandbox", name)
+            if allowed.returncode:
+                raise RuntimeError(f"sbx policy failed: {(allowed.stderr or allowed.stdout)[-300:]}")
+            return name
         tpl, is_local = self.template()
         pull = o.get("pull") or ("never" if is_local else None)
         cmd = ["create", "--no-input", "--no-progress", "--name", name, "--skills", "off",
@@ -140,7 +168,7 @@ class Executor:
         made = self.sbx(*cmd)
         if made.returncode:
             raise RuntimeError(f"sbx create failed: {(made.stderr or made.stdout)[-300:]}")
-        hosts = ",".join(dict.fromkeys([*DEFAULT_ALLOW, *((o.get("network") or {}).get("allow") or []), *extra_allow]))
+        self._used.add(name)
         allowed = self.sbx("policy", "allow", "network", hosts, "--sandbox", name)
         if allowed.returncode:
             self.teardown(name, force=True)
@@ -220,13 +248,16 @@ class Executor:
             done = self.sbx("cp", str(src_path), f"{handle}:{stage}")
             if done.returncode:
                 raise RuntimeError(f"sbx cp failed: {(done.stderr or done.stdout)[-300:]}")
-            merged = self.exec(handle, ["sh", "-c", 'mkdir -p "$1" && cp -Rp "$2"/. "$1"/ && rm -rf "$2"',
-                                        "sh", str(dst), stage])
+            merged = self.exec(handle, ["sh", "-c",
+                                        'mkdir -p "$1" && sudo chown -R "$(id -u):$(id -g)" "$2" && '
+                                        'cp -Rp "$2"/. "$1"/ && sudo rm -rf "$2"',
+                                        "sh", dst, stage])
             if merged.returncode:
                 raise RuntimeError(f"sbx put merge failed: {(merged.stderr or merged.stdout)[-300:]}")
             return
         self.exec(handle, ["mkdir", "-p", str(Path(dst).parent)])
-        done = self.sbx("cp", str(src), f"{handle}:{dst}")
+        local_host = _host_alias_file(src_path)
+        done = self.sbx("cp", str(local_host or src), f"{handle}:{dst}")
         if done.returncode:
             raise RuntimeError(f"sbx cp failed: {(done.stderr or done.stdout)[-300:]}")
 
@@ -244,12 +275,43 @@ class Executor:
         return dest if self.sbx("cp", f"{handle}:{bundle}", str(dest)).returncode == 0 else None
 
     def teardown(self, handle, force=False):
-        if self.options.get("keep") and not force:
-            return  # left for `sbx exec -it`; the plugin never snapshots, a saved template would bake secrets in
+        if (self.options.get("keep") or self.options.get("reuse")) and not force:
+            return  # kept for this ticket's next node (`reconcile` removes it once the loop is gone)
         try:
             self.sbx("rm", "--force", handle)
         except OSError:
             pass
+
+    def _exists(self, name):
+        """Whether sandbox `name` is already there (`sbx ls`), so a run reuses it instead of creating another."""
+        listed = self.sbx("ls", "--json")
+        if listed.returncode:
+            return False
+        try:
+            found = json.loads(listed.stdout or "[]")
+        except ValueError:
+            return False
+        rows = found if isinstance(found, list) else (found.get("sandboxes") or [])
+        return any((r.get("name") if isinstance(r, dict) else r) == name for r in rows)
+
+    def reconcile(self, now=None):
+        """Remove `factory-*` sandboxes older than `timeout` (default 1 h) plus 10 minutes, using `created_at` from
+        `sbx ls --json` or the epoch in `factory-<ticket>-<epoch>-<seq>`. A sandbox this process used for a ticket is
+        spared: it is reused until the loop stops. Sandboxes without an age are spared."""
+        limit = timedelta(seconds=(self.options.get("timeout") or 3600) + 600)
+        now, gone = now or datetime.now(timezone.utc), 0
+        for name, created in self._list_sandboxes():
+            if name in self._used:
+                continue
+            if created is None:
+                m = NAME_EPOCH_RE.match(name)
+                if not m:
+                    continue
+                created = datetime.fromtimestamp(int(m.group(1)), tz=timezone.utc)
+            if now - created > limit:
+                self.sbx("rm", "--force", name)
+                gone += 1
+        return gone
 
     def probe(self, which=None):
         which, o = which or shutil.which, self.options
@@ -290,19 +352,3 @@ class Executor:
                 pass
         raw = listed.stdout if listed.returncode == 0 and listed.stdout.strip() else self.sbx("ls").stdout
         return [(name, None) for name in dict.fromkeys(re.findall(rf"{PREFIX}[\w.-]+", raw))]
-
-    def reconcile(self, now=None):
-        """Remove `factory-*` sandboxes older than `timeout` (default 1 h) plus 10 minutes, using `created_at` from
-        `sbx ls --json` or the epoch in `factory-<ticket>-<epoch>-<seq>`. Sandboxes without an age are spared."""
-        limit = timedelta(seconds=(self.options.get("timeout") or 3600) + 600)
-        now, gone = now or datetime.now(timezone.utc), 0
-        for name, created in self._list_sandboxes():
-            if created is None:
-                m = NAME_EPOCH_RE.match(name)
-                if not m:
-                    continue
-                created = datetime.fromtimestamp(int(m.group(1)), tz=timezone.utc)
-            if now - created > limit:
-                self.sbx("rm", "--force", name)
-                gone += 1
-        return gone
