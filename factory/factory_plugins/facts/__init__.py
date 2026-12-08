@@ -8,4 +8,5 @@ from plugins import Plugin
 PLUGIN = Plugin(
     name="facts",
     commands={"facts": "factory_plugins.facts.report:main"},
+    aliases={"tool": ("facts",)},
 )
