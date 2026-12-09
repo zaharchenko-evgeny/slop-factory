@@ -76,7 +76,7 @@ def send_all(registry, config, message, people=None):
 
 def provider(name):
     """The known plugin, on or off, that provides notifier `name`; None when none does."""
-    return next((p for p in plugins.KNOWN if name in (plugins.declaration(p).provides.get("notifier") or {})), None)
+    return next((p for p in plugins.discovered() if name in (plugins.declaration(p).provides.get("notifier") or {})), None)
 
 
 def config_errors(registry, config):

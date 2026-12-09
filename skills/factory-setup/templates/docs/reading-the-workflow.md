@@ -55,6 +55,10 @@ dispatch:
 - **`if` and `else`.** An outcome's `if` (`ci`, `pr`, `stage`, `label`, `review`, `children`) is checked by the
   gate. When it fails, the gate applies the outcome named by `else`, or refuses and changes nothing.
   `pr: product-changed` holds when a file outside `.factory/` changed since the last review round's head, or there is no such head.
+  `pr: approved` holds when the PR is open and its review round is complete with an approving verdict (the fact of the
+  `pr-approved` state); one approving review of several required focuses does not make it hold.
+  An outcome's `from` lists the stages it may run from; `from: []` (or an `if.stage` that shares no stage with `from`) runs from none, and
+  `factory validate` reports it as `empty-from`.
 - **Effects.** `stage: X` moves the ticket. `label` and `unlabel` add and remove labels (`on: pr` targets the PR).
   `comment` posts a text that the agent reported (`reason`, `verdict`, `questions`); `{ comment: text, edit: status }` rewrites one comment per key in place instead of posting a new one. `field` sets a tracker field.
   `review`, `merge` and `update-branch` act on the PR, with their own checks (a merge needs an approved head with
