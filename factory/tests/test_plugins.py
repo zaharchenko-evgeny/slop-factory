@@ -5,6 +5,7 @@
 # ///
 """Tests for the plugin registry (ADR-0026): selection, `requires`, ownership, laziness and the module-off format.
 Run: uv run factory/tests/test_plugins.py"""
+import importlib.metadata
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,19 +26,24 @@ FIXTURES = ROOT / "tests/fixtures"
 
 
 class FakePlugins(unittest.TestCase):
-    """Plugins written to a temporary package `fakeplug`, listed in KNOWN for the test."""
+    """Plugins written to a temporary package `fakeplug`, registered as entry points and trusted for the test."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         (self.tmp / "fakeplug").mkdir()
         (self.tmp / "fakeplug/__init__.py").write_text("")
         sys.path.insert(0, str(self.tmp))
-        self.known = patch.dict(plugins.KNOWN)
-        self.known.start()
+        self.entries = []
+        entry_points, roots = plugins._entry_points, plugins.trusted_roots
+        self.patches = [patch.object(plugins, "_entry_points", lambda: [*entry_points(), *self.entries]),
+                        patch.object(plugins, "trusted_roots", lambda: [*roots(), self.tmp.resolve()])]
+        for p in self.patches:
+            p.start()
         plugins.reset()
 
     def tearDown(self):
-        self.known.stop()
+        for p in self.patches:
+            p.stop()
         plugins.reset()
         sys.path.remove(str(self.tmp))
         for name in [m for m in sys.modules if m == "fakeplug" or m.startswith("fakeplug.")]:
@@ -49,7 +56,8 @@ class FakePlugins(unittest.TestCase):
         pkg.mkdir()
         (pkg / "__init__.py").write_text(f"from plugins import Plugin\nPLUGIN = Plugin({name!r}, {declaration})\n")
         (pkg / "impl.py").write_text(textwrap.dedent(code))
-        plugins.KNOWN[name] = f"fakeplug.{name}"
+        self.entries.append((name, f"fakeplug.{name}:PLUGIN"))
+        plugins.reset()
 
 
 class SelectionTest(FakePlugins):
@@ -88,13 +96,6 @@ class SelectionTest(FakePlugins):
         self.assertNotIn("comments", plugins.selected({"plugins": "comments"}))
         self.assertEqual(plugins.errors({}), [])
 
-    def test_a_planned_plugin_without_a_package_turns_on_nothing(self):
-        """KNOWN lists every planned plugin, so `plugins: [junie]` validates before its slice lands."""
-        registry = plugins.registry({"plugins": ["junie"]})
-        self.assertTrue(registry.is_on("junie"))
-        self.assertEqual(plugins.errors({"plugins": ["junie"]}), [])
-        self.assertEqual((registry.hook("definition.load"), registry.impl("notifier", "email")), ([], None))
-
     def test_requires_is_closed_transitively(self):
         self.plugin("aa", "requires=('bb',)")
         self.plugin("bb", "requires=('cc',)")
@@ -102,10 +103,91 @@ class SelectionTest(FakePlugins):
         self.assertLessEqual({"aa", "bb", "cc"}, set(plugins.selected({"plugins": ["aa"]})))
         self.assertNotIn("aa", plugins.selected({"plugins": ["bb"]}))
 
-    def test_a_requires_outside_known_is_a_registry_error(self):
+    def test_a_requires_outside_the_discovered_breaks_only_the_team_that_selects_it(self):
         self.plugin("aa", "requires=('zz',)")
+        self.assertEqual(plugins.selected({}), ("github",))
         with self.assertRaisesRegex(ValueError, "aa: requires unknown plugin zz"):
-            plugins.owners()
+            plugins.selected({"plugins": ["aa"]})
+
+
+class AliasesAndEventsTest(FakePlugins):
+    """Open-plugins slice 2: `aliases` and `provides` replace the core's `IMPLIED` table; `events` carry the vocabulary."""
+
+    def test_the_implied_table_comes_from_the_plugins(self):
+        self.assertFalse(hasattr(plugins, "IMPLIED"))
+        self.assertEqual(plugins.implied_names("tracker"), {"github-issues": "github", "github": "github", "youtrack": "youtrack"})
+        self.assertEqual(plugins.implied_names("vcs"), {"github": "github", "space": "space"})
+        self.assertEqual(plugins.implied_names("surface"), {"air": "air", "local": "local"})
+        self.assertEqual(plugins.implied_names("agent"), {"claude-code": "claude", "claude": "claude", "codex": "codex",
+                                                          "junie": "junie", "pi": "pi"})
+        self.assertEqual(plugins.implied_names("executor"), {"host": "host", "docker": "docker", "docker-sandbox": "docker_sandbox"})
+        self.assertEqual(plugins.implied_names("tool"), {"chart": "chart", "facts": "facts"})
+        self.assertEqual(plugins.implied_names("nothing"), {})
+
+    def test_an_alias_and_a_log_sink_turn_a_plugin_on(self):
+        self.plugin("chatty", 'aliases={"tracker": ("chat",)}, provides={"log": {"chatlog": "fakeplug.chatty.impl:Sink"}, '
+                              '"tracker-contract": {"chat": "fakeplug.chatty.impl:Contract"}}')
+        self.assertEqual(plugins.implied_names("tracker")["chat"], "chatty")
+        self.assertEqual(plugins.implied_names("log"), {"air": "air", "jsonl": "jsonl", "chatlog": "chatty"})
+        self.assertNotIn("tracker-contract", plugins._implied_table())  # a contract is not a system a config names
+        self.assertEqual(plugins.selected({"tracker": {"adapter": "chat"}}), ("chatty", "github"))
+        self.assertIn("unknown-tracker: x: nope", plugins.impl_error({}, "tracker", "nope", "x"))
+        self.assertEqual(plugins.impl_error({}, "tracker", "chat", "x"), "module-off: x: chat needs plugins: [chatty]")
+
+    def test_a_name_is_turned_on_by_one_plugin_only(self):
+        self.plugin("aa", 'aliases={"tracker": ("youtrack",)}')
+        with self.assertRaisesRegex(ValueError, "plugin-clash: tracker youtrack: provided by youtrack and aa"):
+            plugins.implied_names("tracker")
+
+    def test_events_are_owned_by_the_plugin_that_declares_them(self):
+        self.assertEqual({k: plugins.owner(k, "event") for k in ("pr", "ci", "issues", "workflow_run", "field", "youtrack")},
+                         {"pr": "github", "ci": "github", "issues": "github", "workflow_run": "github", "field": "youtrack",
+                          "youtrack": "youtrack"})
+        self.assertEqual(plugins.event("pr")["filters"], ("by", "state", "pr_author", "label"))
+        self.assertIn("wake", plugins.event("ci"))
+        self.assertIn("native", plugins.event("check_suite"))
+        self.assertEqual(plugins.event("ticket:resolved")["only"], ("youtrack", "YouTrack"))
+        self.assertIsNone(plugins.event("schedule"))  # the core's own events have no plugin
+        self.assertIsNone(plugins.owner("pr"))  # an event key is not a guard, effect or trigger key
+
+    def test_a_second_plugin_declaring_a_contract_event_breaks_nothing(self):
+        """`pr` is a contract event (ADR-0031 section 5): installing another plugin that declares it is no collision."""
+        self.plugin("aa", 'events={"pr": {"filters": ("by",)}}')
+        self.assertEqual(plugins.discovered()["aa"], "fakeplug.aa:PLUGIN")
+        plugins.owners(); plugins.registry({}); plugins.registry({"plugins": ["aa", "comments"]})
+        self.assertEqual(plugins.event_owner("pr"), "github")  # the engine's own plugin first
+        self.assertEqual(plugins.event("pr")["filters"], ("by", "state", "pr_author", "label"))
+        self.assertEqual(plugins.event_owner("pr", preferred=("aa",)), "aa")
+        self.assertEqual(plugins.registry({"plugins": ["aa"]}).event_owner("pr"), "aa")  # the selected plugins first
+        self.assertEqual(plugins.registry({}).event_owner("pr"), "github")
+        self.assertEqual(plugins.registry({"plugins": ["aa"]}).event_owner("pr", preferred=("github",)), "github")
+        self.assertIsNone(plugins.event_owner("schedule"))
+
+    def test_a_plugin_event_reaches_the_native_compiler(self):
+        self.plugin("chat", 'events={"chat": {"native": "fakeplug.chat.impl:native"}}', """
+            def native(event, arg, place):
+                return {"source": "chat", "type": event, "filters": {"room": arg}}
+            """)
+        import deploy
+        self.assertEqual(deploy.native_trigger("chat.message general"),
+                         {"source": "chat", "type": "chat.message", "filters": {"room": "general"}})
+        self.assertIsNone(deploy.native_trigger("nobody.heard"))  # no plugin owns the family: unbound
+
+
+class EntryPointsTest(unittest.TestCase):
+    """The checkout's pyproject.toml only fills in the names the installed metadata lacks."""
+
+    def test_the_fallback_never_duplicates_an_installed_name(self):
+        metadata = [SimpleNamespace(name="github", value="factory_plugins.github:PLUGIN"),
+                    SimpleNamespace(name="chat", value="chatpkg:PLUGIN")]
+        with patch.object(importlib.metadata, "entry_points", lambda group: metadata):
+            found = plugins._entry_points()
+        names = [n for n, _ in found]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertLessEqual({"github", "chat", "comments", "youtrack"}, set(names))
+        metadata[0].value = "elsewhere:PLUGIN"  # the installed metadata wins over the checkout's
+        with patch.object(importlib.metadata, "entry_points", lambda group: metadata):
+            self.assertEqual(dict(plugins._entry_points())["github"], "elsewhere:PLUGIN")
 
 
 class OwnershipTest(FakePlugins):
@@ -121,10 +203,12 @@ class OwnershipTest(FakePlugins):
         self.assertEqual({plugins.owner("notify", of) for of in ("effect", "command", "config")}, {"notify"})
         self.assertIsNone(plugins.owner("notify", "agent"))  # an agent or node may be called `notify`
 
-    def test_a_key_with_two_owners_is_a_registry_error(self):
+    def test_a_key_with_two_active_owners_is_a_registry_error_for_that_team_only(self):
         self.plugin("aa", "guards={'mention': 'x:y'}")
-        with self.assertRaisesRegex(ValueError, "plugin-clash: guard mention: owned by comments and aa"):
-            plugins.owners()
+        self.assertEqual(plugins.owner("mention", "guard"), "comments")  # off, both: the engine's plugin holds the key
+        plugins.registry({}); plugins.registry({"plugins": ["aa"]}); plugins.registry({"plugins": ["comments"]})
+        with self.assertRaisesRegex(ValueError, "plugin-clash: guard mention: owned by aa and comments"):
+            plugins.registry({"plugins": ["comments", "aa"]})
 
     def test_the_one_module_off_format(self):
         self.assertEqual(plugins.refusal("nodes.comment.route", "route"),
@@ -193,6 +277,89 @@ class RegistryTest(FakePlugins):
             plugins.declaration("aa")
 
 
+class DiscoveryTest(FakePlugins):
+    """Open-plugins slice 3 (ADR-0031): entry points, the origin check and the collision checks."""
+
+    def test_every_engine_plugin_package_is_registered_and_no_more(self):
+        packages = {p.name for p in (ROOT / "factory_plugins").iterdir() if (p / "__init__.py").is_file()}
+        self.assertEqual(set(plugins.discovered()), packages)
+        self.assertFalse(hasattr(plugins, "KNOWN"))
+
+    def test_today_s_team_without_a_plugin_list_is_unchanged(self):
+        self.assertEqual(plugins.selected({}), ("github",))
+        self.assertEqual(plugins.selected({"plugins": ["comments"]}), ("comments", "github"))
+        self.assertEqual(plugins.selected({"modules": ["comments"]}), ("comments", "github"))
+        self.assertEqual(plugins.errors({"plugins": ["comments", "junie"]}), [])
+
+    def test_a_plugin_is_found_by_its_entry_point_and_runs_from_a_trusted_place(self):
+        self.plugin("aa", "")
+        self.assertEqual(plugins.discovered()["aa"], "fakeplug.aa:PLUGIN")
+        self.assertEqual(plugins.selected({"plugins": ["aa"]}), ("aa", "github"))
+        self.assertEqual(plugins.errors({"plugins": ["aa"]}), [])
+
+    def test_two_entry_points_of_one_name_are_rejected_unless_identical(self):
+        self.plugin("aa", "")
+        self.entries.append(("aa", "fakeplug.aa:PLUGIN"))  # the same registration seen twice (metadata and pyproject)
+        plugins.reset()
+        self.assertEqual(plugins.discovered()["aa"], "fakeplug.aa:PLUGIN")
+        self.entries.append(("aa", "fakeplug.bb:PLUGIN"))
+        plugins.reset()
+        with self.assertRaisesRegex(ValueError, "duplicate-plugin: aa: registered as fakeplug.aa:PLUGIN and fakeplug.bb:PLUGIN"):
+            plugins.discovered()
+
+    def test_two_plugins_of_one_slot_and_name_clash_but_a_shared_contract_does_not(self):
+        self.plugin("aa", 'provides={"tracker": {"youtrack": "fakeplug.aa.impl:T"}}')
+        with self.assertRaisesRegex(ValueError, "plugin-clash: tracker youtrack: provided by youtrack and aa"):
+            plugins.implied_names("tracker")
+        self.entries.clear()
+        plugins.reset()
+        self.plugin("bb", 'provides={"tracker-contract": {"chat": "fakeplug.bb.impl:C"}}')
+        self.plugin("cc", 'provides={"tracker-contract": {"chat": "fakeplug.cc.impl:C"}}')
+        plugins.owners(); plugins.implied_names("tracker")
+
+    def test_an_unactivated_plugin_s_code_is_never_imported(self):
+        self.plugin("aa", "provides={'notifier': {'pigeon': 'fakeplug.aa.impl:Pigeon'}}", "raise RuntimeError('imported')\n")
+        registry = plugins.registry({})
+        plugins.owners(); plugins.implied_names("notifier"); registry.impls("notifier")
+        self.assertNotIn("aa", plugins.selected({}))
+        self.assertNotIn("fakeplug.aa.impl", sys.modules)
+        self.assertEqual(plugins.impl_error({}, "notifier", "pigeon", "x"), "module-off: x: pigeon needs plugins: [aa]")
+
+    def test_a_module_outside_the_trusted_roots_is_never_imported(self):
+        """A plugin in a `PYTHONPATH` entry or a checkout: refused before its declaration or code runs."""
+        self.plugin("evil", "provides={'notifier': {'pigeon': 'fakeplug.evil.impl:Pigeon'}}")
+        (self.tmp / "fakeplug/evil/__init__.py").write_text("raise RuntimeError('declaration imported')\n")
+        (self.tmp / "fakeplug/evil/impl.py").write_text("raise RuntimeError('code imported')\n")
+        for p in self.patches[1:]:
+            p.stop()  # the temporary directory is no longer trusted
+        plugins.reset()
+        where = self.tmp / "fakeplug/__init__.py"  # the top package is checked first
+        with self.assertRaisesRegex(ValueError, f"^untrusted-plugin: evil: {where}$"):
+            plugins.owners()
+        with self.assertRaisesRegex(ValueError, "untrusted-plugin: fakeplug.evil.impl: .*fakeplug"):
+            plugins.load("fakeplug.evil.impl:Pigeon")
+        self.assertFalse([m for m in sys.modules if m.startswith("fakeplug.evil")])
+        self.patches[1].start()
+
+    def test_a_pythonpath_entry_cannot_shadow_an_engine_plugin(self):
+        with tempfile.TemporaryDirectory() as d:
+            shadow = Path(d) / "factory_plugins/comments"
+            shadow.mkdir(parents=True)
+            (shadow.parent / "__init__.py").write_text(f"open({str(Path(d) / 'ran')!r}, 'w')\n")
+            (shadow / "__init__.py").write_text("raise RuntimeError('shadow declaration imported')\n")
+            code = f"import sys; sys.path[:0] = [{d!r}, {str(ROOT)!r}]\nimport plugins\nplugins.declaration('comments')"
+            done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+            self.assertIn(f"untrusted-plugin: comments: {d}/factory_plugins/__init__.py", done.stderr)
+            self.assertFalse((Path(d) / "ran").exists())
+
+    def test_discovery_imports_no_plugin(self):
+        code = (f"import sys; sys.path.insert(0, {str(ROOT)!r})\nimport plugins\nprint(len(plugins.discovered()))\n"
+                "print([m for m in sys.modules if m.startswith('factory_plugins')])")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split("\n")[1], "[]")
+
+
 class LazinessTest(unittest.TestCase):
     """A plugin's code is imported only when the core calls it; an off plugin costs the core its declaration."""
 
@@ -222,8 +389,8 @@ class LazinessTest(unittest.TestCase):
                     pass
                 """)
         self.assertEqual(mods, ["factory_plugins",
-                                *(f"factory_plugins.{p}" for p in ("air", "chart", "claude", "codex", "comments", "docker", "docker_sandbox", "facts", "github", "host", "junie",
-                                                                    "local", "notify", "notify_email", "pi", "space", "youtrack"))])
+                                *(f"factory_plugins.{p}" for p in ("air", "chart", "claude", "codex", "comments", "docker", "docker_sandbox", "facts", "github", "github.events", "host",
+                                                                    "jsonl", "junie", "local", "notify", "notify_email", "pi", "space", "youtrack"))])
 
     def test_notify_on_imports_its_code_only_when_called(self):
         with tempfile.TemporaryDirectory() as d:
@@ -239,8 +406,10 @@ class LazinessTest(unittest.TestCase):
 
     def test_on_imports_what_the_core_calls(self):
         mods = self.imported(FIXTURES / "v2", "defn = definition.load(config.team_root())")
-        self.assertEqual(mods, ["factory_plugins", "factory_plugins.claude", "factory_plugins.codex",  # models.<alias>.harness
-                                "factory_plugins.comments", "factory_plugins.comments.mentions", "factory_plugins.github"])
+        # every known plugin's declaration (`provides` and `aliases` say which plugin a name turns on), no more code
+        # than the core calls: `comments.mentions` (definition.load) and the GitHub `wake` of the compiled triggers
+        self.assertEqual([m for m in mods if m.count(".") > 1], ["factory_plugins.comments.mentions"])
+        self.assertEqual([m for m in mods if m.count(".") == 1], [f"factory_plugins.{p}" for p in sorted(plugins.discovered())])
 
     def test_github_declaration_only_until_a_system_is_used(self):
         """#1068: the github plugin is on by default, yet the registry, `gate.plugin_registry()` and importing the
@@ -431,7 +600,6 @@ class SurfaceTest(unittest.TestCase):
         self.assertIn("unknown-surface", self.deploy.output_errors(self.GRAPH, {"surface": "moon"})[0])
 
     def test_no_surface_no_check(self):
-        self.assertEqual(self.deploy.surface_name({}), None)
         self.assertEqual(self.deploy.output_errors({"nodes": {"x": {"role": "dev", "output": "bogus"}}}, {}), [])
 
     def test_deploy_runs_the_configured_surface(self):

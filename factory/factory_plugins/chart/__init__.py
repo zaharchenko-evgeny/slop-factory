@@ -9,4 +9,5 @@ from plugins import Plugin
 PLUGIN = Plugin(
     name="chart",
     commands={"chart": "factory_plugins.chart.render:main"},
+    aliases={"tool": ("chart",)},
 )

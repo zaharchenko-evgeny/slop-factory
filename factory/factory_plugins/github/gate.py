@@ -1872,3 +1872,9 @@ class GitHubGateTracker(DescriptorPort):
                       "-f", f"commit_id={head}", "-f", "event=COMMENT", "-f", f"body={build_body(set())}"])
         self._collapse_superseded_reviews(pr, focus, head, prior)
         return True
+
+
+# GitHubCodeHost leaves PR execution to GitHubGateTracker (so `hosts_prs(GitHubCodeHost)` stays False),
+# while exposing the Effect declarations its `gate_tracker` supplies for static effect validation.
+GitHubCodeHost.pr_effects = tuple(x for x in GitHubGateTracker.effects if x.target == "pr")
+GitHubCodeHost.ticket_effects = tuple(x for x in GitHubGateTracker.effects if x.target == "ticket")
