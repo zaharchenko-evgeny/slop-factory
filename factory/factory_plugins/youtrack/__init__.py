@@ -8,6 +8,7 @@ pull requests stay on the vcs it selects (github).
   `tracker.projects` checks.
 - `probes`: the read-only checks `factory doctor` runs against YouTrack.
 - `state`: the shared State field (#1260): the `state_rules` reconcile pass and the definition checks.
+- `events`: the `field` trigger (its checks and event string) and the native dict of `youtrack.*` events.
 - `wake`: the comment wake workflow (`comment-wake/`) `factory deploy` uploads while the comments plugin is on.
 """
 from plugins import Plugin
@@ -16,6 +17,10 @@ PLUGIN = Plugin(
     name="youtrack",
     provides={"tracker": {"youtrack": "factory_plugins.youtrack.gate:YouTrackTracker"},
               "tracker-contract": {"youtrack": "factory_plugins.youtrack.contract:TRACKER"}},  # ADR-0027
+    events={"field": {"filters": (), "wake": "factory_plugins.youtrack.events:wake",
+                      "errors": "factory_plugins.youtrack.events:errors", "only": ("youtrack", "YouTrack")},
+            "ticket:resolved": {"only": ("youtrack", "YouTrack")},  # the one `ticket` event GitHub issues never fire
+            "youtrack": {"native": "factory_plugins.youtrack.events:native"}},
     effects={("field", "ticket"): "factory_plugins.youtrack.effects:resolve_field"},  # #1260: a custom field
     hooks={"deploy.plan": "factory_plugins.youtrack.provision:plan",
            "deploy.repo_tags": "factory_plugins.youtrack.provision:repo_tags",
