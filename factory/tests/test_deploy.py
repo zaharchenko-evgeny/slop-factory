@@ -49,6 +49,7 @@ from factory_plugins.github import wake as github_wake  # noqa: E402
 from factory_plugins.youtrack import provision as youtrack_provision  # noqa: E402
 from factory_plugins.youtrack import wake as youtrack_wake  # noqa: E402
 import definition  # noqa: E402
+import plugins  # noqa: E402
 import gate_port  # noqa: E402
 import workflow  # noqa: E402
 
@@ -72,6 +73,12 @@ def definition_plan(edit_factory=None, edit_workflow=None, source="fixtures/slop
             return air.plan_air(nodes.load(), cfg.load())
         finally:
             cfg.set_team(before)
+
+
+def air_trigger(text, tier=None, **place):
+    """The Air trigger of a trigger string: the shared native compiler, then the Air surface's `trigger()`."""
+    from factory_plugins.air.surface import AirSurface
+    return AirSurface().trigger(deploy.native_trigger(text, tier=tier, **place))
 
 
 def plan_labels(plan):
@@ -894,6 +901,78 @@ class BackendTest(unittest.TestCase):
             self.assertEqual(air.Backend().base_url, air.Backend.API_BASE_URL)
 
 
+class NativeTriggerVocabularyTest(unittest.TestCase):
+    """Open-plugins slice 2: the plugins' `events` compile a trigger string into one native event dict; the core adds
+    only schedule, webhook and chain."""
+
+    def native(self, text, **place):
+        return deploy.native_trigger(text, **place)
+
+    def test_core_events_name_no_vendor(self):
+        self.assertIsNone(self.native("manual"))
+        self.assertEqual(self.native("schedule nightly", schedules={"nightly": {"cron": "0 2 * * *"}}),
+                         {"source": "schedule", "type": "cron", "filters": {}, "name": "nightly", "cron": "0 2 * * *", "timezone": "UTC"})
+        self.assertEqual(self.native("webhook ci"), {"source": "webhook", "type": "webhook", "filters": {}, "name": "ci"})
+        self.assertEqual(self.native("chain review-low"), {"source": "factory", "type": "after", "filters": {}, "node": "review-low"})
+        self.assertIsNone(self.native("nobody.heard"))
+
+    def test_tier_and_focus_expand_in_the_argument(self):
+        self.assertEqual(self.native("issues.labeled factory:implement-<tier>", tier="medium")["filters"],
+                         {"label": "factory:implement-medium"})
+        self.assertEqual(self.native("pull_request.labeled review:<focus>", focus="Behaviour")["filters"],
+                         {"label": "review:Behaviour"})  # the case is kept
+        self.assertEqual(self.native("youtrack.tagAdded factory:implement-<tier>", tier="small")["filters"],
+                         {"tagAdded": "factory:implement-small"})
+
+    def test_by_human_factory_and_a_login(self):
+        rows = [("human", None, {"sender_type": "User"}), ("factory", None, {"sender_type": "Bot"}),
+                ("factory", "air[bot]", {"sender": "air[bot]"}), ("octocat", "air[bot]", {"sender": "octocat"})]
+        for by, bot, want in rows:
+            with self.subTest(by=by, bot=bot):
+                self.assertEqual(self.native(f"pull_request.synchronize by={by}", bot_login=bot)["filters"], want)
+
+    def test_review_state_pr_author_and_label_filters(self):
+        got = self.native("pull_request_review.submitted state=approved pr_author=air[bot]")
+        self.assertEqual(got, {"source": "github", "type": "pull_request_review.submitted",
+                               "filters": {"pr_author": "air[bot]", "review_state": "approved"}})
+        self.assertEqual(self.native("pull_request.opened", pr_author="air[bot]")["filters"], {"pr_author": "air[bot]"})
+        self.assertEqual(self.native("issue_comment.created", pr_author="air[bot]")["filters"], {})  # not a pull_request event
+        self.assertEqual(self.native("issues.closed label=risk:low")["filters"], {"label": "risk:low"})
+        self.assertEqual(self.native("push main by=human"), {"source": "github", "type": "push",
+                                                            "filters": {"branch": "main", "sender_type": "User"}})
+
+    def test_ci_events_workflow_run_and_check_suite(self):
+        self.assertEqual(self.native("workflow_run quality-gates"),
+                         {"source": "github", "type": "workflow_run.failed", "filters": {"workflow_name": "quality-gates"}})
+        self.assertEqual(self.native("workflow_run quality-gates", ci_workflow="env-ci")["filters"], {"workflow_name": "env-ci"})
+        self.assertEqual(self.native("workflow_run.completed quality-gates"),
+                         {"source": "github", "type": "workflow_run.completed",
+                          "filters": {"workflow_name": "quality-gates", "conclusion": "success"}})
+        self.assertEqual(self.native("check_suite.completed"),
+                         {"source": "github", "type": "check_suite.completed", "filters": {"conclusion": "success"}})
+
+    def test_youtrack_events_and_the_per_repository_tag(self):
+        self.assertEqual(self.native("youtrack.fieldChanged State=In Progress")["filters"], {"State": "In Progress"})
+        self.assertEqual(self.native("youtrack.tagAdded factory:ready", repo="web", repo_tags=("factory:ready",)),
+                         {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready-web"}})
+        self.assertEqual(self.native("youtrack.tagAdded factory:ready", repo="web")["filters"], {"tagAdded": "factory:ready"})
+        self.assertEqual(self.native("youtrack.issueResolved"), {"source": "youtrack", "type": "issueResolved", "filters": {}})
+
+    def test_the_workflow_keys_compile_to_event_strings_in_the_plugins(self):
+        rows = [({"stage": "ready"}, "issues.labeled factory:ready"),
+                ({"label": "risk:low", "by": "human"}, "pull_request.labeled risk:low by=human"),
+                ({"label": "x"}, "issues.labeled x"),
+                ({"ci": "failed"}, "workflow_run gates"), ({"ci": "green"}, "workflow_run.completed gates"),
+                ({"ci": "checks_green"}, "check_suite.completed"),
+                ({"push": "main", "by": "factory"}, "push main by=factory"),
+                ({"pr": "reviewed", "state": "approved"}, "pull_request_review.submitted state=approved"),
+                ({"ticket": "closed"}, "issues.closed"),
+                ({"field": {"name": "State", "value": "Fixed"}}, "youtrack.fieldChanged State=Fixed")]
+        for trig, want in rows:
+            with self.subTest(trigger=trig):
+                self.assertEqual(definition._trigger(trig, "n", "factory:", ["risk:low"], {}, {"ci": {"workflow": "gates"}}), want)
+
+
 class ProjectPlanTest(unittest.TestCase):
     def test_slop_plan_deploys_the_team_workflow(self):
         """Slop factory's definition (fixtures/slop) deploys every node of its own workflow, on their schedules,
@@ -1097,7 +1176,7 @@ class ProjectPlanTest(unittest.TestCase):
         self.assertIn({"triggerType": "EVENT", "source": "youtrack", "eventType": "issueUpdated",
                        "filters": {"tagAdded": "factory:implement-medium"}}, a["implement-medium"]["triggers"])
         self.assertEqual({t["source"] for t in a["fix"]["triggers"]}, {"github"})
-        self.assertEqual(deploy.trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
+        self.assertEqual(air_trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
 
     def test_pr_trigger_by_human_compiles_to_an_air_filter_that_skips_the_factory(self):
         """Triggers A: `{ pr: pushed, by: human }` reaches the Air plan as a user-only filter; the bot's push does not match."""
@@ -1120,7 +1199,7 @@ class ProjectPlanTest(unittest.TestCase):
                 ("issues.labeled factory:ready", {"label": "factory:ready"})]
         for text, want in rows:
             with self.subTest(text=text):
-                self.assertEqual(deploy.trigger(text, None)["filters"], want)
+                self.assertEqual(air_trigger(text, None)["filters"], want)
 
     def test_new_pr_events_and_filters_compile_to_the_catalog_event_types(self):
         """Every row of docs/air-events.md: the workflow trigger, its engine event string and its Air trigger."""
@@ -1191,7 +1270,7 @@ class ProjectPlanTest(unittest.TestCase):
 
     def test_chain_trigger_renders_the_air_automation_event(self):
         """ADR-0030: `after: <node>` is Air's `automation.finished` event on the receiver; the id is a deploy fact."""
-        self.assertEqual(deploy.trigger("chain review-low", None),
+        self.assertEqual(air_trigger("chain review-low", None),
                          {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
                           "filters": {}, "after": "review-low"})
 
@@ -1205,9 +1284,9 @@ class ProjectPlanTest(unittest.TestCase):
                          "--branch <the branch the run that woke this one pushed>")
 
     def test_trigger_text_filters_only_apply_to_github_events(self):
-        self.assertEqual(deploy.trigger("pull_request.synchronize by=factory", None)["filters"], {"sender_type": "Bot"})
-        self.assertEqual(deploy.trigger("pull_request.synchronize", None)["filters"], {})
-        self.assertEqual(deploy.trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
+        self.assertEqual(air_trigger("pull_request.synchronize by=factory", None)["filters"], {"sender_type": "Bot"})
+        self.assertEqual(air_trigger("pull_request.synchronize", None)["filters"], {})
+        self.assertEqual(air_trigger("youtrack.fieldChanged State=In Progress", None)["filters"], {"State": "In Progress"})
 
     def test_youtrack_stage_tag_is_per_repository_and_only_that_node_listens(self):
         """#896: with `tracker.repository_field`, `implement api` listens to `factory:ready-api`, `implement web` to `-web`."""
@@ -3070,3 +3149,158 @@ class TriggerOrderTest(unittest.TestCase):
         a, b = {"eventType": "x", "filters": {"l": 1}}, {"eventType": "y"}
         self.assertTrue(air.same("triggers", [b, a], [a, b]))
         self.assertFalse(air.same("triggers", [a], [a, b]))
+
+
+class SurfaceTriggerAndValidateTest(unittest.TestCase):
+    """Slice 1: `Surface.trigger()`, serving-surface-only validation, `unsupported-trigger` and `unsupported-effect`."""
+
+    def test_air_surface_trigger_compiles_native_events(self):
+        from factory_plugins.air.surface import AirSurface
+        air_surf = AirSurface()
+        self.assertEqual(
+            air_surf.trigger({"source": "factory", "type": "after", "filters": {}, "node": "implement-small"}),
+            {"triggerType": "EVENT", "source": "automation", "eventType": "automation.finished",
+             "filters": {}, "after": "implement-small"})
+        self.assertEqual(
+            air_surf.trigger({"source": "schedule", "type": "cron", "filters": {}, "cron": "0 2 * * *", "timezone": "UTC"}),
+            {"triggerType": "SCHEDULED", "cronExpression": "0 2 * * *", "timezone": "UTC"})
+        self.assertEqual(
+            air_surf.trigger({"source": "webhook", "type": "webhook", "filters": {}, "name": "ci"}),
+            {"triggerType": "WEBHOOK"})
+        self.assertEqual(
+            air_surf.trigger({"source": "github", "type": "pull_request.synchronize", "filters": {"sender_type": "User"}}),
+            {"triggerType": "EVENT", "source": "github", "eventType": "pull_request.synchronize", "filters": {"sender_type": "User"}})
+        self.assertEqual(
+            air_surf.trigger({"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready"}}),
+            {"triggerType": "EVENT", "source": "youtrack", "eventType": "issueUpdated", "filters": {"tagAdded": "factory:ready"}})
+        self.assertIsNone(air_surf.trigger({"source": "unknown", "type": "ping", "filters": {}}))
+        self.assertIsNone(air_surf.trigger({"source": "factory", "type": "after", "filters": {"by": "human"}, "node": "a"}))
+
+    def test_unused_alternative_surface_does_not_block_validation(self):
+        graph = {"schedules": {"retro": {"cron": "0 2 * * *"}},
+                 "nodes": {
+                     "review": {"env": "engine", "role": "reviewer", "output": "read-only",
+                                "triggers": ["chain implement", "pull_request_review.submitted state=approved"],
+                                "outcomes": {"ok": {"effects": [{"review": "approve-at-head"}]}}},
+                     "retro": {"env": "team", "role": "retro", "output": "as-instructed",
+                               "triggers": ["schedule retro"], "outcomes": {"done": {}}}}}
+        base = {"targets": {"air": {"bot_login": "bot", "models": {}}},
+                "surfaces": {"local-sbx": {"type": "local"}}}
+        # Default serving surface is Air: unused local-sbx does NOT block validation
+        self.assertEqual(deploy.output_errors(graph, base), [])
+        self.assertEqual(deploy.output_errors(graph, {**base, "surface": "air"}), [])
+        # Selecting local-sbx checks Local: reports unsupported output AND unsupported triggers
+        local_errs = deploy.output_errors(graph, {**base, "surface": "local-sbx"})
+        self.assertTrue(any(e.startswith("unsupported-trigger: nodes.review env engine: chain implement on local:") for e in local_errs), local_errs)
+        self.assertTrue(any(e.startswith("unsupported-trigger: nodes.review env engine: pull_request_review.submitted state=approved on local:") for e in local_errs), local_errs)
+        self.assertTrue(any("unsupported-output: nodes.retro: output 'as-instructed'" in e for e in local_errs), local_errs)
+
+    def test_split_surfaces_check_each_node_against_its_serving_surface(self):
+        graph = {"schedules": {"retro": {"cron": "0 2 * * *"}},
+                 "nodes": {
+                     "retro": {"env": "team", "role": "retro", "output": "as-instructed",
+                               "triggers": ["schedule retro"], "outcomes": {"done": {}}},
+                     "implement": {"env": "engine", "role": "developer", "output": "create-pr",
+                                   "triggers": ["issues.labeled factory:implement"], "outcomes": {"done": {}}}}}
+        conf = {"surface": ["air", "laptop"],
+                "surfaces": {"air": {"type": "air", "nodes": ["retro"]},
+                             "laptop": {"type": "local", "nodes": ["implement"]}}}
+        self.assertEqual(deploy.output_errors(graph, conf), [])
+        # Move retro onto laptop -> rejected
+        bad = {**conf, "surfaces": {"air": {"type": "air", "nodes": ["implement"]},
+                                    "laptop": {"type": "local", "nodes": ["retro"]}}}
+        errs = deploy.output_errors(graph, bad)
+        self.assertTrue(any("unsupported-output: nodes.retro:" in e for e in errs), errs)
+
+    def test_local_surface_serves_youtrack_tag_and_resolved_events_like_labeled_and_closed(self):
+        from factory_plugins.local.surface import LocalSurface
+        local = LocalSurface()
+        yt = {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "factory:ready", "projectShortName": "LME"}}
+        self.assertEqual(local.trigger(yt), {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.labeled",
+                                             "filters": {"label": "factory:ready"}})
+        self.assertEqual(local.trigger({"source": "youtrack", "type": "issueResolved", "filters": {"projectShortName": "LME"}}),
+                         {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.closed", "filters": {}})
+        for native in ({"source": "youtrack", "type": "issueUpdated", "filters": {"tagRemoved": "x"}},
+                       {"source": "youtrack", "type": "issueUpdated", "filters": {"tagAdded": "x", "by": "human"}},
+                       {"source": "youtrack", "type": "commentAdded", "filters": {}},
+                       {"source": "youtrack", "type": "issueResolved", "filters": {"by": "human"}}):
+            self.assertIsNone(local.trigger(native), native)
+
+    def test_youtrack_ticket_copy_on_local_reports_only_the_events_local_cannot_poll(self):
+        def to_youtrack(factory):
+            factory["tracker"] = {"adapter": "youtrack", "url": "https://y.example", "project": "LME"}
+            factory["plugins"] = sorted(set(factory.get("plugins") or []) | {"youtrack", "local"})
+            factory["surface"] = "local"
+        before = cfg.team_root()
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(HERE / "fixtures/slop", tmp, dirs_exist_ok=True)
+            path = Path(tmp) / definition.FACTORY
+            data = yaml.safe_load(path.read_text())
+            to_youtrack(data)
+            path.write_text(yaml.safe_dump(data, sort_keys=False))
+            cfg.set_team(tmp)
+            try:
+                errs = [e for e in deploy.output_errors(nodes.load(), cfg.load()) if e.startswith("unsupported-trigger")]
+            finally:
+                cfg.set_team(before)
+        self.assertTrue(errs)  # a comment is not polled on local, on YouTrack as on GitHub
+        self.assertFalse([e for e in errs if "tagAdded" in e or "tagRemoved" in e or "issueResolved" in e or "issueUpdated" in e], errs)
+        self.assertTrue(all("commentAdded" in e or "issue_comment" in e for e in errs), errs)
+
+    def test_local_plan_skips_a_schedule_without_a_cron(self):
+        from factory_plugins.local.surface import plan_local
+        graph = {"schedules": {"nightly": {"cron": "0 2 * * *"}, "broken": {}},
+                 "nodes": {"retro": {"role": "retro", "triggers": ["schedule nightly", "schedule broken"]},
+                           "idle": {"role": "retro", "triggers": ["schedule broken"]}}}
+        plan = plan_local(graph, {"roles": {"retro": {"tier": "mid"}}})
+        self.assertEqual([(p["node"], p["schedules"]) for p in plan], [("retro", ["nightly"])])
+
+    def test_plan_air_fails_closed_on_a_trigger_without_a_native_event(self):
+        with mock.patch.object(air.core, "native_trigger", return_value=None):
+            with self.assertRaisesRegex(ValueError, r"^unsupported-trigger: nodes\.[\w-]+: "):
+                definition_plan()
+
+    def test_surface_without_trigger_is_reported_unsupported_not_a_crash(self):
+        graph = {"nodes": {"implement": {"env": "engine", "role": "developer", "output": "read-only",
+                                         "triggers": ["issues.labeled factory:implement"], "outcomes": {"done": {}}}}}
+
+        class Bare:
+            def outputs(self):
+                return {"read-only"}
+        conf = {"surface": "bare", "surfaces": {"bare": {"type": "bare"}}}
+        with mock.patch.object(plugins.Registry, "impl", lambda self, slot, name: Bare if slot == "surface" else None):
+            errs = deploy.output_errors(graph, conf)
+        self.assertTrue(any(e.startswith("unsupported-trigger: nodes.implement") for e in errs), errs)
+
+    def test_unsupported_effect_diagnostics(self):
+        # 1. PR effect unsupported by Space vcs
+        space_graph = {"nodes": {"review": {"env": "ij", "role": "reviewer", "output": "read-only",
+                                            "triggers": ["issues.labeled factory:review"],
+                                            "outcomes": {"done": {"effects": [
+                                                {"review": "approve-at-head"},
+                                                {"comment": "reason", "on": "pr"},
+                                                {"request-reviewers": "changes"}]}}}}}
+        space_cfg = {"plugins": ["space"], "targets": {"air": {"bot_login": "bot", "models": {}}},
+                     "environments": {"ij": {"vcs": {"adapter": "space", "url": "https://s", "project": "IJ"}}}}
+        errs = deploy.output_errors(space_graph, space_cfg)
+        self.assertIn("unsupported-effect: nodes.review env ij: comment on pr: no handler", errs)
+        self.assertIn("unsupported-effect: nodes.review env ij: request-reviewers on pr: no handler", errs)
+        self.assertFalse(any("review on pr" in e for e in errs), errs)
+
+        # 2. Ticket effect unsupported by github-issues (no youtrack plugin enabled)
+        gh_graph = {"nodes": {"intake": {"env": "engine", "role": "router", "output": "read-only",
+                                         "triggers": ["issues.labeled factory:triage"],
+                                         "outcomes": {"sized": {"effects": [
+                                             {"field": {"name": "Effort", "from": "size_estimate"}}]}}}}}
+        gh_cfg = {"targets": {"air": {"bot_login": "bot", "models": {}}},
+                  "tracker": {"adapter": "github-issues"}}
+        errs = deploy.output_errors(gh_graph, gh_cfg)
+        self.assertIn("unsupported-effect: nodes.intake env engine: field on ticket: no handler", errs)
+
+        # 3. Feature plugin resolvers (notify / comments) satisfy effects when enabled, fail when off
+        notify_graph = {"nodes": {"alert": {"env": "engine", "role": "router", "output": "read-only",
+                                            "triggers": ["issues.labeled factory:blocked"],
+                                            "outcomes": {"done": {"effects": [{"notify": "owner"}]}}}}}
+        self.assertIn("unsupported-effect: nodes.alert env engine: notify on ticket: no handler",
+                      deploy.output_errors(notify_graph, gh_cfg))
+        self.assertEqual(deploy.output_errors(notify_graph, {**gh_cfg, "plugins": ["notify"]}), [])
