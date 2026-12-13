@@ -105,7 +105,7 @@ def errors(nodes: dict, config: dict) -> list[str]:
     for name, n in (nodes["nodes"] if defn else {}).items():
         if n.get("enabled") is False or n["role"] == "human" or trackers and n["env"] == default_env:
             continue
-        sources = {core.trigger(t, None).get("source") for t in n.get("triggers") or []
+        sources = {core.native_trigger(t)["source"] for t in n.get("triggers") or []
                    if not str(t).startswith(("schedule ", "webhook ")) and str(t) != "manual"}
         copies = definition.node_listens(defn, name)
         listened |= {f["projectShortName"] for repo in (copies if len(copies) > 1 else [])

@@ -6,6 +6,12 @@ def _full(name):
     return "/".join(str(name).removesuffix(".git").rstrip("/").split("/")[-2:])
 
 
+def tracker_errors(descriptor, t, where):
+    """Hook `config.tracker_errors`: a github-issues tracker names its `repository`; None for another adapter."""
+    if t.get("adapter") == "github-issues":
+        return [] if "repository" in t else [f"{where}.tracker.repository: required with adapter github-issues"]
+
+
 class Issues:
     """`tracker: {adapter: github-issues[, repository: owner/repo][, scope: {label}]}`: the issues of `repository`,
     by default the repository's own."""
