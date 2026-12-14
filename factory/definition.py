@@ -11,10 +11,13 @@ from pathlib import Path
 
 import yaml
 
+import config as config_mod
 import effects
 import plugins  # ADR-0026: a plugin's code is imported when the core calls it
 import repo_ref
 import scopes
+import systems
+from contracts import CI_EVENTS, CORE_KEYS, REVIEW_STATES, TRIGGER_FILTERS
 
 FACTORY = "factory.yaml"
 WORKFLOW = "workflow.yaml"
@@ -183,7 +186,7 @@ def _layered(defn, kind, env, entry):
             continue
         b = {k: v for k, v in b.items() if not (i == 0 and k in local)}
         same = (b.get("adapter") or adapter) == (out.get("adapter") or adapter)
-        out = {**{k: v for k, v in out.items() if same or k not in scopes.SYSTEM_KEYS}, **b}
+        out = {**(out if same else config_mod.split_block(out)[0]), **b}
     return {**out, "adapter": adapter}
 
 
@@ -240,6 +243,17 @@ def copies(defn, name):
                         "tracker": r and r["tracker"], "vcs": r and r["vcs"],
                         "additional": [x["repo"] for x in repos if x["repo"].lower() != main.lower()]})
     return out
+
+
+def copy_triggers(defn, c):
+    """What copy `c` (`copies`) changes in its triggers: `event`, its tracker contract's rewrite of an event string
+    (None: kept as is); `filters`, that contract's extra filters per event source; `ci`, the CI workflow of its
+    environment (None: the default)."""
+    found = contract(defn, "tracker", c["tracker"]) if c["tracker"] else None
+    ci = ci_block(((defn["factory"].get("environments") or {}).get(c["env"]) or {}).get("ci"))
+    return {"event": getattr(found, "event", None),
+            "filters": found.filters(c["tracker"]) if hasattr(found, "filters") else {},
+            "ci": ci.get("workflow")}
 
 
 def event_repositories(defn):
@@ -689,6 +703,7 @@ def errors(defn):
         errs.append("removed-key: defaults.settings.issues_token_env: declare `token: <SECRET_NAME>` on each environment "
                     "repository the gate writes with it (ADR-0027)")
     errs += scopes.errors(f)  # environments with their own trackers (#1069)
+    errs += systems.errors(f)  # extra named instances and what binds to them
     if "label_prefix" in (f.get("tracker") or {}) and not (
             isinstance(f["tracker"]["label_prefix"], str) and f["tracker"]["label_prefix"]):
         errs.append("bad-label-prefix: factory.yaml: `tracker.label_prefix` is a non-empty string")
@@ -787,9 +802,10 @@ def errors(defn):
         if late and not all(merged.get(k) for k in EXTERNAL_REVIEW):  # #1263: reconcile needs all three
             errs.append(f"external-review: {where}: set {', '.join(EXTERNAL_REVIEW)} together")
         for t in n.get("triggers") or []:
-            errs += trigger_errors(f"nodes.{name}", t)
-            if not trigger_errors(f"nodes.{name}", t) and youtrack_only(t) and not youtrack_tickets(defn):
-                errs.append(f"unsupported-trigger: {where}: {youtrack_only(t)} needs tickets in YouTrack (`tracker: {{adapter: youtrack}}`)")
+            found = trigger_errors(f"nodes.{name}", t)
+            errs += found
+            if not found and isinstance(t, dict) and t:
+                errs += _only_errors(where, t, defn)
             if isinstance(t, dict) and "webhook" in t and t["webhook"] not in hooks:
                 errs.append(f"unknown-webhook: {where}: {t['webhook']}")
         outcomes = n.get("outcomes") or {}
@@ -821,6 +837,9 @@ def errors(defn):
                 errs.append(f"routine-effects: {where}.{o}")
             if oc.get("else") is not None and oc["else"] not in outcomes:
                 errs.append(f"unknown-else: {where}.{o}: {oc['else']}")
+            stage_if = (oc.get("if") or {}).get("stage")
+            if stage_if is not None and oc.get("from") is not None and not _from_stages(stage_if, oc["from"], sorted(_used_stages(defn["workflow"]))):
+                errs.append(f"empty-from: {where}.{o}: `if.stage` and `from` share no stage, so the outcome could never run")
             guards = [k for k in oc.get("if") or {} if k not in GUARDS]
             kinds = [next((k for k in e if k not in ("on", "edit")), None) for e in oc.get("effects") or []]
             errs += _plugin_key_errors(registry, f"{where}.{o}", o, guards, kinds, oc.get("effects") or [])
@@ -978,14 +997,7 @@ TRIGGER_WAKES = {("pr", "reviewed"): "pr reviewed", ("pr", "pushed"): "pr pushed
                  ("pr", "review_comment"): "pr review_comment", ("ticket", "opened"): "ticket opened",
                  ("ticket", "reopened"): "ticket reopened", ("ticket", "unlabeled"): "ticket unlabeled",
                  ("ticket", "assigned"): "ticket assigned", ("ticket", "resolved"): "ticket resolved"}
-# `ci: <value>` is not in TRIGGER_WAKES: its wake names the environment's CI workflow (`_wake`). `failed` is a failed
-# workflow run; `green` a completed workflow run that passed; `checks_green` a completed check suite that passed.
-CI_EVENTS = ("failed", "green", "checks_green")
-# Filters beside the one main key of a trigger (`{pr: pushed, by: human}`): `by` is `human`, `factory` or a login; `state`
-# is the review state of `pr: reviewed`; `pr_author` and `label` narrow the PR events. `docs/air-events.md` lists them.
-TRIGGER_FILTERS = ("by", "state", "pr_author", "label")
-REVIEW_STATES = ("approved", "changes_requested", "commented")
-FILTERED_ON = {"by": ("pr", "label", "push"), "state": ("pr",), "pr_author": ("pr", "label"), "label": ("pr", "ticket")}  # main keys a filter fits
+# `ci: <value>` (contracts.CI_EVENTS) is not in TRIGGER_WAKES: its wake names the environment's CI workflow (`_wake`).
 
 
 def trigger_parts(t):
@@ -1010,7 +1022,7 @@ def split_filters(text):
     return " ".join(w for w, f in zip(words, is_filter) if not f), [w for w, f in zip(words, is_filter) if f]
 
 
-def _filter_tokens(filters):
+def filter_tokens(filters):
     """The ` k=v` words a trigger's filters add to its event or wake string."""
     return "".join(f" {k}={filters[k]}" for k in TRIGGER_FILTERS if k in filters)
 
@@ -1028,35 +1040,48 @@ def all_numberless(triggers):
     return bool(triggers) and all(isinstance(t, dict) and ("schedule" in t or numberless_trigger(t)) for t in triggers)
 
 
-def _field_errors(where, value):
-    """`field: {name: <field>, value: <value>}`: both keys, nothing else, and a supported field name."""
-    if not isinstance(value, dict) or set(value) != {"name", "value"}:
-        return [f"bad-filter: {where}: field is {{name: <field>, value: <value>}}, got {value!r}"]
-    name, val = value["name"], value["value"]
-    if name not in FIELD_NAMES:
-        return [f"unknown-event: {where}: field: {name!r}: supported fields: {', '.join(FIELD_NAMES)}"]
-    if not isinstance(val, str) or not val:
-        return [f"bad-filter: {where}: field {name} needs a non-empty value, got {val!r}"]
-    return []
+def main_keys():
+    """The workflow trigger keys: the contract's, then those the plugins' `events` declare, `after` last."""
+    base = tuple(k for k in CORE_KEYS if k != "after")
+    wakes = [k for name in plugins.discovered() for k, spec in plugins.declaration(name).events.items() if "wake" in spec]
+    return base + tuple(k for k in dict.fromkeys(wakes) if k not in base) + ("after",)
 
 
-def youtrack_only(t):
-    """The trigger text when only a YouTrack ticket can fire it (a field change, `ticket: resolved`), else None."""
-    if not isinstance(t, dict) or not t:
-        return None
+def _filters_of(main):
+    """The filters the plugin that owns trigger key `main` lists for it."""
+    return (plugins.event(main) or {}).get("filters", ())
+
+
+def _filter_fits(k):
+    """The trigger keys filter `k` fits, in the plugins' declaration order."""
+    return [m for m in main_keys() if k in _filters_of(m)]
+
+
+def _only_errors(where, t, defn):
+    """`unsupported-trigger` when the plugin that owns the event of trigger `t` says it fires only for the tickets of
+    one tracker (`events[key]["only"]`: (adapter, name)) and no ticket of the definition lives there."""
     main, value, _ = trigger_parts(t)
-    return main if main == "field" else f"ticket: {value}" if (main, value) == ("ticket", "resolved") else None
+    exact = plugins.event(f"{main}:{value}") if isinstance(value, str) else None
+    spec = exact or plugins.event(main) or {}
+    if "only" not in spec:
+        return []
+    adapter, name = spec["only"]
+    if tickets_in(defn, adapter):
+        return []
+    wording = f"{main}: {value}" if exact else main
+    return [f"unsupported-trigger: {where}: {wording} needs tickets in {name} (`tracker: {{adapter: {adapter}}}`)"]
 
 
 def trigger_errors(where, t):
     """`unknown-trigger` and `unknown-filter` errors of one node trigger; each names what is supported."""
     if t == "manual":
         return []
+    keys = main_keys()
     if not isinstance(t, dict) or not t:
-        return [f"unknown-trigger: {where}: {t!r}: supported: manual or a mapping with one of {', '.join(MAIN_KEYS)}"]
+        return [f"unknown-trigger: {where}: {t!r}: supported: manual or a mapping with one of {', '.join(keys)}"]
     main, value, filters = trigger_parts(t)
-    if main not in MAIN_KEYS:
-        return [f"unknown-trigger: {where}: {main}: supported keys: {', '.join(MAIN_KEYS)}"]
+    if main not in keys:
+        return [f"unknown-trigger: {where}: {main}: supported keys: {', '.join(keys)}"]
     errs = []
     if main == "ci" and value not in CI_EVENTS:
         errs.append(f"unknown-event: {where}: ci: {value}: supported ci events: {', '.join(CI_EVENTS)}")
@@ -1067,16 +1092,16 @@ def trigger_errors(where, t):
             errs.append(f"bad-filter: {where}: after takes one node name, got {value!r}")
         if filters:
             errs.append(f"bad-filter: {where}: after takes no filter, got {', '.join(sorted(filters))}")
-    if main == "field":
-        errs += _field_errors(where, value)
+    if "errors" in (plugins.event(main) or {}):
+        errs += plugins.load(plugins.event(main)["errors"])(where, value, filters)
     if main in ("pr", "ticket") and (main, value) not in TRIGGER_WAKES:
         names = sorted(v for k, v in TRIGGER_WAKES if k == main)
         errs.append(f"unknown-event: {where}: {main}: {value}: supported {main} events: {', '.join(names)}")
     for k, v in filters.items():
         if k not in TRIGGER_FILTERS:
             errs.append(f"unknown-filter: {where}: {k}: supported filters: {', '.join(TRIGGER_FILTERS)}")
-        elif main not in FILTERED_ON[k]:
-            errs.append(f"unknown-filter: {where}: {k} does not fit `{main}`; it fits {', '.join(FILTERED_ON[k])}")
+        elif k not in _filters_of(main):
+            errs.append(f"unknown-filter: {where}: {k} does not fit `{main}`; it fits {', '.join(_filter_fits(k))}")
         elif not isinstance(v, str) or not v or " " in v:
             errs.append(f"bad-filter: {where}: {k} is one word, got {v!r}")
         elif k == "state" and (main, value) != ("pr", "reviewed"):
@@ -1086,10 +1111,8 @@ def trigger_errors(where, t):
     return errs
 
 
-MAIN_KEYS = ("stage", "label", "schedule", "webhook", "ci", "pr", "ticket", "push", "field", "after")
 # The guards that stop a loop by counting (gate.holds): a cycle of `after` edges needs one on one of its nodes.
 BOUNDED_GUARDS = ("fix-rounds",)
-FIELD_NAMES = ("State", "Assignee", "Priority", "Subsystem")  # `field: {name, value}` (YouTrack only); docs/air-events.md
 EFFECTS = ("stage", "label", "unlabel", "comment", "review", "merge", "update-branch", "create-issues",
            "request-reviewers", "park-behind-main-red", "assign", "unassign", "ready-for-review", "mirror-stage")  # and the plugins' effects
 
@@ -1149,13 +1172,15 @@ def _used_stages(w):
             used |= {e["stage"] for e in (oc or {}).get("effects") or [] if "stage" in e}
             st = ((oc or {}).get("if") or {}).get("stage")
             used |= set(st if isinstance(st, list) else [st] if st and not str(st).startswith("!") else [])
+            fr = (oc or {}).get("from")
+            used |= set(fr if isinstance(fr, list) else [fr] if fr else [])
     used |= {s for k in ("final", "waiting") for s in stages.get(k) or []}  # declared stages count too
     used.discard("none")
     return used
 
 
-def youtrack_tickets(defn):
-    """Whether a ticket repository of the definition keeps its tickets in YouTrack: the adapter of its own tracker
+def tickets_in(defn, adapter):
+    """Whether a ticket repository of the definition keeps its tickets in tracker `adapter`: the adapter of its own tracker
     block, else its environment's, else the top-level one (`tracker: none` holds no tickets)."""
     f = defn["factory"]
     top = _as_block(f.get("tracker")) or {}
@@ -1165,7 +1190,7 @@ def youtrack_tickets(defn):
             if not isinstance(r, dict) or r.get("tracker") in ("none", False):
                 continue
             layers = (_as_block(r.get("tracker")), _as_block(env.get("tracker")), top)
-            if next((b["adapter"] for b in layers if b and b.get("adapter")), None) == "youtrack":
+            if next((b["adapter"] for b in layers if b and b.get("adapter")), None) == adapter:
                 return True
     return False
 
@@ -1219,7 +1244,7 @@ def to_project(defn):
     # Stages: every name the nodes use, plus the engine's PR facts.
     used = _used_stages(w)
     kind = {s: k for k in ("final", "waiting") for s in stages.get(k) or []}
-    ticket_store = "tag" if youtrack_tickets(defn) else "label"  # a ticket-side label is a tag where tickets live in YouTrack
+    ticket_store = "tag" if tickets_in(defn, "youtrack") else "label"  # a ticket-side label is a tag where tickets live in YouTrack
     states = {s: {"kind": kind.get(s, "active"), "store": {ticket_store: f"{prefix}{s}"}} for s in sorted(used)}
     states["pr-merged"] = {"kind": "final", "store": {"pr": "merged"}}
 
@@ -1289,6 +1314,7 @@ def to_project(defn):
         **({"surface": f["surface"]} if f.get("surface") else {}),  # where the nodes run (ADR-0026: air, local)
         **({"surfaces": f["surfaces"]} if f.get("surfaces") else {}),  # named surface instances (ADR-0029)
         **({"executors": f["executors"]} if f.get("executors") else {}),  # where local agents run (ADR-0029)
+        **{k: f[k] for k in ("systems", "bind", "log") if f.get(k)},  # extra system instances, their bindings, the log sinks
     }
     return descriptor, {"format": 2, "adapters": {"ticket": (f.get("tracker") or {}).get("adapter", "github-issues"),
                                                   "pr": "github"},
@@ -1308,7 +1334,7 @@ def _wake(t, name, prefix, schedules, env):
     if k == "stage":
         return f"state {v}"
     if k == "label":
-        return f"command {_name(v, prefix)}{_filter_tokens(filters)}"
+        return f"command {_name(v, prefix)}{filter_tokens(filters)}"
     if k == "schedule":
         key = name if name not in schedules or schedules[name]["cron"] == v else f"{name}-{len(schedules)}"
         schedules[key] = {"cron": v}
@@ -1319,10 +1345,10 @@ def _wake(t, name, prefix, schedules, env):
         workflow = ci_block(env.get('ci')).get('workflow', 'quality-gates')  # `ci: none` is no mapping (#1628)
         return {"failed": f"run {workflow}", "green": f"run-green {workflow}", "checks_green": "ci checks_green"}[v]
     if k == "push":
-        return f"push {v}{_filter_tokens(filters)}"
+        return f"push {v}{filter_tokens(filters)}"
     if k == "field":
         return f"field {v['name']}={v['value']}"
-    return TRIGGER_WAKES[(k, v)] + _filter_tokens(filters)
+    return TRIGGER_WAKES[(k, v)] + filter_tokens(filters)
 
 
 def _effect(e, prefix):
@@ -1367,12 +1393,9 @@ def _node(name, n, agents, role_of, prefix, schedules, envs, default_env, all_st
         oc = dict(oc or {})
         guard = dict(oc.pop("if", None) or {})
         res = {}
-        st = guard.pop("stage", None)
-        if st is not None:
-            if isinstance(st, str) and st.startswith("!"):
-                res["from"] = [s for s in all_stages if s != st[1:]]
-            else:
-                res["from"] = st if isinstance(st, list) else [st]
+        stages_from = _from_stages(guard.pop("stage", None), oc.get("from"), all_stages)
+        if stages_from is not None:
+            res["from"] = stages_from
         if "ci" in guard:
             ci = guard.pop("ci")
             res["ci"] = ci if isinstance(ci, list) else [ci]
@@ -1388,57 +1411,47 @@ def _node(name, n, agents, role_of, prefix, schedules, envs, default_env, all_st
     return out
 
 
+def _from_stages(st, explicit, all_stages):
+    """The `from` stages of an outcome: its `if.stage` (`!x` is every stage but x), narrowed by its explicit `from`;
+    None when it sets neither."""
+    guard = None
+    if isinstance(st, str) and st.startswith("!"):
+        guard = [s for s in all_stages if s != st[1:]]
+    elif st is not None:
+        guard = list(st) if isinstance(st, list) else [st]
+    if explicit is None:
+        return guard
+    explicit = list(explicit) if isinstance(explicit, list) else [explicit]
+    return explicit if guard is None else [s for s in guard if s in explicit]
+
+
 # --- The shapes the gate reads, straight from the definition -------------------------------------
 # `nodes(defn)` is the shape of a nodes file: triggers as event strings, `when.stage`, stage and label effects.
-EVENTS = {("pr", "reviewed"): "pull_request_review.submitted", ("pr", "pushed"): "pull_request.synchronize",
-          ("pr", "opened"): "pull_request.opened", ("pr", "merged"): "pull_request.merged",
-          ("pr", "commented"): "issue_comment.created", ("ticket", "closed"): "issues.closed",
-          ("ticket", "commented"): "issues.comment", ("pr", "reopened"): "pull_request.reopened",
-          ("pr", "ready_for_review"): "pull_request.ready_for_review",
-          ("pr", "converted_to_draft"): "pull_request.converted_to_draft", ("pr", "closed"): "pull_request.closed",
-          ("pr", "review_requested"): "pull_request.review_requested", ("pr", "unlabeled"): "pull_request.unlabeled",
-          ("pr", "edited"): "pull_request.edited", ("pr", "review_comment"): "pull_request_review_comment.created",
-          ("ticket", "opened"): "issues.opened", ("ticket", "reopened"): "issues.reopened",
-          ("ticket", "unlabeled"): "issues.unlabeled", ("ticket", "assigned"): "issues.assigned",
-          ("ticket", "resolved"): "issues.resolved"}
-
-
 def _trigger(t, name, prefix, on_pr, schedules, env):
-    """A trigger of a definition node as the gate's event string; a schedule is recorded in `schedules`."""
+    """A trigger of a definition node as the gate's event string; a schedule is recorded in `schedules`. The core
+    writes `manual`, `chain`, `schedule` and `webhook`; the plugin that owns any other key writes its event string."""
     if t == "manual":
         return "manual"
     k, v, filters = trigger_parts(t)
-    if k == "after":  # ADR-0030: a chain edge; `deploy.trigger` turns it into Air's `automation.finished` event
+    if k == "after":  # ADR-0030: a chain edge; its native event is `{source: factory, type: after}`
         return f"chain {v}"
-    if k == "stage":
-        return f"issues.labeled {prefix}{v}"
-    if k == "label":
-        return f"{'pull_request' if v in on_pr else 'issues'}.labeled {v}{_filter_tokens(filters)}"
     if k == "schedule":
         key = name if name not in schedules or schedules[name]["cron"] == v else f"{name}-{len(schedules)}"
         schedules[key] = {"cron": v}
         return f"schedule {key}"
     if k == "webhook":
         return f"webhook {v}"
-    if k == "ci":
-        workflow = ci_block(env.get('ci')).get('workflow', 'quality-gates')  # `ci: none` is no mapping (#1628)
-        return {"failed": f"workflow_run {workflow}", "green": f"workflow_run.completed {workflow}",
-                "checks_green": "check_suite.completed"}[v]
-    if k == "push":
-        return f"push {v}{_filter_tokens(filters)}"
-    if k == "field":
-        return f"youtrack.fieldChanged {v['name']}={v['value']}"
-    return EVENTS[(k, v)] + _filter_tokens(filters)
+    place = {"prefix": prefix, "on_pr": on_pr, "ci_workflow": ci_block(env.get("ci")).get("workflow", "quality-gates")}  # `ci: none` is no mapping (#1628)
+    return plugins.load(plugins.event(k)["wake"])(k, v, filters, place)
 
 
 def _outcome(oc, on_pr, all_stages):
     oc = dict(oc or {})
     guard = dict(oc.pop("if", None) or {})
     out = {}
-    st = guard.pop("stage", None)
-    if st is not None:
-        out["from"] = [s for s in all_stages if s != st[1:]] if isinstance(st, str) and st.startswith("!") \
-            else st if isinstance(st, list) else [st]
+    stages_from = _from_stages(guard.pop("stage", None), oc.get("from"), all_stages)
+    if stages_from is not None:
+        out["from"] = stages_from
     if "ci" in guard:
         ci = guard.pop("ci")
         out["ci"] = ci if isinstance(ci, list) else [ci]
@@ -1465,7 +1478,6 @@ def nodes(defn):
     must have no `errors`."""
     f, w = defn["factory"], defn["workflow"]
     agents, envs, defaults = f.get("agents") or {}, f.get("environments") or {}, f.get("defaults") or {}
-    wset = w.get("settings") or {}
     prefix = label_prefix(defn)
     default_env, all_stages = default_environment(defn), sorted(_used_stages(w))
     primary = _primary(defn, envs[default_env])
@@ -1581,7 +1593,7 @@ def ticket_places(defn, tracker):
 def _allows(graph, node, outcome, stage):
     """True when the graph's `node` has `outcome` and it may run from `stage` (its `from`, when it lists any)."""
     out = ((graph.get("nodes") or {}).get(node) or {}).get("outcomes", {}).get(outcome)
-    return out is not None and out.get("enabled") is not False and (not out.get("from") or stage in out["from"])
+    return out is not None and out.get("enabled") is not False and (out.get("from") is None or stage in out["from"])
 
 
 def plan(graph, facts, auto_merge=None, default_tier="mid", blockers="start", start_waits=False):

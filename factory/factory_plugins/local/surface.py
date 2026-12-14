@@ -157,22 +157,35 @@ def workers(config):
     return settings(config).get("max_parallel") or (1 if surfaces.executor_type(config, ex) == "host" else 4)
 
 
+POLL_LABEL_EVENTS = ("issues.labeled", "pull_request.labeled")
+POLL_PLAIN_EVENTS = ("pull_request.merged", "pull_request.synchronize", "issues.closed")
+
+
 def plan_local(nodes, config, surface=None):
     """Each automation the local loop serves, named and triggered as on Air; a manual-only node is not. A scheduled node
-    carries its `schedules` (names) beside its event `triggers`. A node woken only by webhooks is not served."""
+    carries its `schedules` (names) beside its event `triggers`. A node woken only by unsupported triggers is not served."""
     out = []
+    surf = LocalSurface()
+    graph_scheds = nodes.get("schedules") or {}
     agents = deploy_mod.agents_of(nodes, config) if config.get("agents") else {}
     for name, n in nodes["nodes"].items():
         if n.get("enabled") is False or n["role"] == "human" or n.get("runner") or not surfaces.serves(settings(config, surface), name):
             continue
-        events = [t for t in n["triggers"] if not str(t).startswith(("schedule ", "webhook ")) and str(t) != "manual"]
-        scheds = [str(t)[9:] for t in n["triggers"] if str(t).startswith("schedule ")]
+        raw = [t for t in n["triggers"] if str(t) != "manual"]
         for automation, tier_arg, tier, focus in deploy_mod.variants(name, n, config["roles"], agents.get(name)):
-            if events or scheds:
+            triggers, scheds = [], []
+            for t in raw:
+                native = deploy_mod.native_trigger(t, tier=tier_arg, focus=focus, schedules=graph_scheds)
+                compiled = surf.trigger(native) if native is not None else None
+                if compiled is None:  # unsupported here, or a schedule without a cron (it never fires)
+                    continue
+                if compiled["triggerType"] == "SCHEDULED":
+                    scheds.append(compiled["name"])
+                else:
+                    triggers.append(compiled)
+            if triggers or scheds:
                 out.append({"automation": automation, "node": name, "role": n["role"], "tier": tier, "focus": focus,
-                            "schedules": scheds,
-                            "triggers": [deploy_mod.trigger(t, tier_arg, None, focus) for t in events],
-                            "output": n.get("output", "read-only")})
+                            "schedules": scheds, "triggers": triggers, "output": n.get("output", "read-only")})
     return out
 
 
@@ -231,12 +244,6 @@ def role_skill_entries(role, fetcher=None, cache_dir=None, home=None):
     for name in team_setup.ENGINE_SKILLS:
         add(name, config_mod.engine_root() / "skills" / name)
     return entries
-
-
-def role_skill_sources(role, fetcher=None, cache_dir=None, home=None):
-    """Skill directories for `role`: ADR-0021 `factory.yaml` (`defaults.skills` + `roles.<role>.skills`), plus any
-    legacy `roles/<role>/skills.txt` entries, and always the engine's `factory-step`."""
-    return [path for _, path in role_skill_entries(role, fetcher=fetcher, cache_dir=cache_dir, home=home)]
 
 
 def _exclude_in_worktree(run, tree, lines_to_add):
@@ -1365,6 +1372,39 @@ class LocalSurface:
     def outputs(self):
         """A write output pushes the node's branch (and, for create-pr, opens the PR); every other is read-only."""
         return {"read-only", *WRITE_OUTPUTS}
+
+    def trigger(self, native: dict) -> dict | None:
+        """Compile one resolved native event dict into a local poll/schedule trigger, or None when unsupported.
+        Only the event types and filters `poll()` and `due_schedules()` actually implement are accepted; any extra
+        or unsupported filter returns None (never dropped). A YouTrack tag added or issue resolved is served as the
+        tracker's `labeled` / `closed`."""
+        if not isinstance(native, dict):
+            return None
+        source, event_type = native.get("source"), native.get("type")
+        filters = dict(native.get("filters") or {})
+        if source == "schedule" and event_type == "cron":
+            cron = native.get("cron")
+            if filters or not (isinstance(cron, str) and len(cron.split()) == 5) or native.get("timezone", "UTC") != "UTC":
+                return None
+            return {"triggerType": "SCHEDULED", "name": native.get("name"), "cronExpression": cron, "timezone": "UTC"}
+        if source == "youtrack":  # the tracker's `find` serves a tag added and a resolved issue as `labeled` and `closed`
+            filters.pop("projectShortName", None)  # the polled tracker is that project already
+            tag = filters.get("tagAdded")
+            if event_type == "issueUpdated" and set(filters) == {"tagAdded"} and isinstance(tag, str) and tag:
+                return {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.labeled", "filters": {"label": tag}}
+            if event_type == "issueResolved" and not filters:
+                return {"triggerType": "EVENT", "source": "youtrack", "eventType": "issues.closed", "filters": {}}
+            return None
+        if source != "github" or not isinstance(event_type, str):
+            return None
+        if event_type in POLL_LABEL_EVENTS:
+            label = filters.get("label")
+            if set(filters) != {"label"} or not (isinstance(label, str) and label):
+                return None
+            return {"triggerType": "EVENT", "source": "github", "eventType": event_type, "filters": {"label": label}}
+        if event_type in POLL_PLAIN_EVENTS and not filters:
+            return {"triggerType": "EVENT", "source": "github", "eventType": event_type, "filters": {}}
+        return None
 
 
 if __name__ == "__main__":
