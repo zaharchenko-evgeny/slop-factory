@@ -1,7 +1,7 @@
 # ADR-0028: State stores are System plugins
 
 Status: accepted, requested by #1270. Amends [ADR-0013](0013-labels-as-state-one-step-per-event.md) and
-[ADR-0026](0026-plugins.md).
+[ADR-0026](0026-plugins.md). The canonical trigger names are amended by [ADR-0031](0031-open-plugins.md).
 
 ## Context
 

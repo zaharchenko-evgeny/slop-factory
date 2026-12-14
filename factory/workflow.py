@@ -31,23 +31,8 @@ SOURCE = "SOURCE"
 EFFECTS = {"state", "command", "uncommand", "comment", "review", "create-issues", "merge", "update-branch",
            "set-field", "join", "request-reviewers", "park-behind-main-red", "assign", "unassign", "ready-for-review", "mirror-stage"}
 PLACEHOLDERS = ("<tier>", "<focus>")
-# GitHub adapter: wakes that are events, not a state entered or a command given.
-EVENTS = {"manual": "manual", "pr pushed": "pull_request.synchronize", "pr opened": "pull_request.opened",
-          "pr commented": "issue_comment.created",
-          "pr reviewed": "pull_request_review.submitted", "ticket closed": "issues.closed",
-          "ticket commented": "issues.comment", "ticket unlabeled": "issues.unlabeled",
-          "pr reopened": "pull_request.reopened", "pr ready_for_review": "pull_request.ready_for_review",
-          "pr converted_to_draft": "pull_request.converted_to_draft", "pr closed": "pull_request.closed",
-          "pr review_requested": "pull_request.review_requested", "pr unlabeled": "pull_request.unlabeled",
-          "pr edited": "pull_request.edited", "pr review_comment": "pull_request_review_comment.created",
-          "ticket opened": "issues.opened", "ticket reopened": "issues.reopened", "ticket assigned": "issues.assigned",
-          "ticket resolved": "issues.resolved",
-          "ci checks_green": "check_suite.completed"}
-
-
-def split_filters(text):
-    """`pr pushed by=human` -> `("pr pushed", ["by=human"])`; the label of a label event stays (definition.split_filters)."""
-    return definition.split_filters(text)
+# Wakes that are events, not a state entered or a command given (`state pr-merged` is a state).
+EVENTS = {"manual", "ci checks_green", *(v for v in definition.TRIGGER_WAKES.values() if not v.startswith("state "))}
 
 
 def _defaults():
@@ -127,7 +112,7 @@ def validate(project, wf):
         if not isinstance(n, dict):
             continue
         for wake in n.get("wakes_on") or []:
-            wake, filters = split_filters(wake)
+            wake, filters = definition.split_filters(wake)
             verb, _, arg = wake.partition(" ")
             if wake in EVENTS or verb in ("run", "run-green", "push", "field"):
                 continue

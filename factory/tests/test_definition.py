@@ -802,6 +802,20 @@ class DefinitionTest(unittest.TestCase):
         self.edit("workflow.yaml", lambda w: w["nodes"]["automerge"]["outcomes"]["merge"].update({"else": "nothing"}))
         self.assertError("unknown-else: nodes.automerge.merge: nothing")
 
+    def test_empty_from_intersection_is_an_error(self):
+        """D2: `if.stage` and `from` that share no stage compile to `from: []`, an outcome that never runs."""
+        self.edit("workflow.yaml", lambda w: w["nodes"]["automerge"]["outcomes"]["merge"].update(
+            {"from": ["blocked"], "if": {"stage": "approved"}}))
+        self.assertError("empty-from: nodes.automerge.merge")
+        self.edit("workflow.yaml", lambda w: w["nodes"]["automerge"]["outcomes"]["merge"].update(
+            {"from": ["approved", "blocked"], "if": {"stage": "approved"}}))
+        self.assertFalse([e for e in self.errors() if e.startswith("empty-from")])
+
+    def test_log_sinks_reach_the_compiled_project(self):
+        """Open-plugins slice 5: `log:` of factory.yaml is in the descriptor `gate.apply` reads."""
+        self.edit("factory.yaml", lambda f: f.update({"log": ["jsonl"]}))
+        self.assertEqual(definition.to_project(definition.load(self.root))[0]["log"], ["jsonl"])
+
     def test_guard_reads_known_facts(self):
         self.edit("workflow.yaml", lambda w: w["nodes"]["merge"]["outcomes"]["merged"].update({"if": {"colour": "red"}}))
         self.assertError("unknown-guard: nodes.merge.merged: colour")
@@ -1646,6 +1660,34 @@ class NodesLoadTest(unittest.TestCase):
                          [{"label": "complexity:large"}, {"label": "factory:implement-large"}, {"stage": "in-dev"}])
         self.assertEqual(read["nodes"]["automerge"]["triggers"], ["pull_request.labeled factory:automerge"])
         self.assertEqual(read["nodes"]["automerge"]["when"], {"stage": "approved"})
+
+    def test_outcome_honours_explicit_from(self):
+        """D2: explicit outcome `from` (list or string) is honoured in `_outcome`, `nodes`, and `to_project`."""
+        all_stages = ["blocked", "done", "needs-answers", "ready", "triage"]
+        self.assertEqual(definition._outcome({"from": ["needs-answers"], "effects": [{"stage": "ready"}]}, set(), all_stages)["from"],
+                         ["needs-answers"])
+        self.assertEqual(definition._outcome({"from": "blocked", "effects": [{"stage": "triage"}]}, set(), all_stages)["from"],
+                         ["blocked"])
+        # Combined with `if.stage`: clean intersection of both stage constraints
+        merged = definition._outcome({"from": ["needs-answers", "done"], "if": {"stage": "!done"}}, set(), all_stages)
+        self.assertEqual(merged["from"], ["needs-answers"])
+        self.assertNotIn("if", merged)
+        # Round-trip through `nodes()` and `to_project()` keeps `from` and registers stages in `states`
+        defn = definition.load(FIXTURE)
+        defn["workflow"]["nodes"]["human"]["outcomes"]["answer"] = {"from": ["needs-answers"], "effects": [{"stage": "ready"}]}
+        defn["workflow"]["nodes"]["human"]["outcomes"]["unblock"] = {"from": "waiting-custom", "effects": [{"stage": "triage"}]}
+        compiled_nodes = definition.nodes(defn)
+        descriptor, wf = definition.to_project(defn)
+        self.assertEqual(compiled_nodes["nodes"]["human"]["outcomes"]["answer"]["from"], ["needs-answers"])
+        self.assertEqual(compiled_nodes["nodes"]["human"]["outcomes"]["unblock"]["from"], ["waiting-custom"])
+        self.assertEqual(wf["nodes"]["human"]["outcomes"]["answer"]["from"], ["needs-answers"])
+        self.assertEqual(wf["nodes"]["human"]["outcomes"]["unblock"]["from"], ["waiting-custom"])
+        self.assertIn("waiting-custom", descriptor["states"])
+
+    def test_empty_from_allows_no_stage_and_a_missing_from_any(self):
+        graph = {"nodes": {"n": {"outcomes": {"never": {"from": []}, "any": {}, "one": {"from": ["ready"]}}}}}
+        self.assertEqual([definition._allows(graph, "n", o, "ready") for o in ("never", "any", "one")], [False, True, True])
+        self.assertFalse(definition._allows(graph, "n", "one", "done"))
 
 
 if __name__ == "__main__":
