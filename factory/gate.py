@@ -39,12 +39,15 @@ import nodes as nodes_mod  # noqa: E402
 from derive import FROM, clean_notes, review_at_head  # noqa: E402
 import effects as effects_mod  # noqa: E402
 from gate_tracker import OnVcs, hosts_prs, overlay  # noqa: E402
-from gate_port import REF, MemorySystem, number_of, split_ticket, ticket_from_pr, ticket_from_ref  # noqa: E402
+from gate_port import PR_FACTS, REF, MemorySystem, number_of, split_ticket, ticket_from_pr, ticket_from_ref  # noqa: E402
 import vocab  # noqa: E402
 import definition  # noqa: E402
+import logs  # noqa: E402
+import systems as systems_mod  # noqa: E402  (`systems(config)` below is the tracker and code host)
 import plugins  # noqa: E402  (ADR-0026: a plugin's code is imported when the core calls it)
 import repo_ref  # noqa: E402
 import scopes  # noqa: E402
+from ports.log import RunLogContext  # noqa: E402
 
 ROOT = nodes_mod.ROOT
 GO, NO_GO, BAD, FAILED = 0, 10, 2, 1
@@ -94,11 +97,12 @@ def holds(when, facts, event):
             have = set(facts.get("attrs") or []) | set(facts.get("pr_labels") or [])
             return all(x in have for x in (want if isinstance(want, list) else [want]))
         if key == "pr":
-            value(want, ("open", "merged", "behind", "conflicting", "none", "product-changed"))
+            value(want, ("open", "merged", "behind", "conflicting", "none", "product-changed", "approved"))
             return {"open": facts.get("pr_state") == "open", "merged": facts.get("pr_state") == "merged",
                     "behind": bool(facts.get("behind")), "conflicting": bool(facts.get("conflict")),
                     "none": facts.get("pr_state", "none") == "none",
-                    "product-changed": bool(facts.get("product_changed", True))}[want]  # (#1535)
+                    "product-changed": bool(facts.get("product_changed", True)),
+                    "approved": facts.get("pr_state") == "open" and PR_FACTS["approved"](facts)}[want]  # the store fact of `pr-approved`
         if key == "review":
             value(want, ("approved-at-head", "changes-at-head", "none-at-head"))
             return review_at_head(facts) == want.removesuffix("-at-head").replace("approved", "approve")
@@ -484,7 +488,7 @@ def decide(name, ticket, tracker, nodes, dry_run=False):
     node = load_node(name, nodes)
     facts = tracker.facts(ticket)
     for outcome, out in node["outcomes"].items():
-        if out.get("enabled") is False or (out.get("from") and facts["stage"] not in out["from"]) \
+        if out.get("enabled") is False or (out.get("from") is not None and facts["stage"] not in out["from"]) \
                 or (out.get("ci") and facts["ci"] not in out["ci"]) \
                 or (out.get("if") and not guard_holds(out["if"], facts, tracker, ticket)):
             continue
@@ -698,7 +702,7 @@ def matches(node, facts, event, outcome=None):
         return "stale head"  # a ticket with PRs in several repositories: any of them moved
     if event.get("id") is not None and event["id"] in facts["seen"]:
         return "duplicate event"
-    if outcome and outcome.get("from") and facts["stage"] not in outcome["from"]:
+    if outcome and outcome.get("from") is not None and facts["stage"] not in outcome["from"]:
         return f"stage {facts['stage']} is not in the outcome's from"
     return None if holds(node["when"], facts, event) else "condition does not hold"
 
@@ -847,7 +851,32 @@ def resolve(effect, payload, ticket):
     return {"kind": kind, "ticket": ticket, "value": arg}  # stage, review, merge, join
 
 
-def apply(name, outcome, payload, tracker, nodes, focus=None, tier=None):
+def run_log_links(config, node, outcome, payload, facts, ticket):
+    """The `Log: <url>` trailer lines the `log:` sinks of `config` return for this run (open-plugins §7), else []. A
+    sink problem is logged by `logs.publish` and never changes the outcome."""
+    if not (config or {}).get("log") or not payload.get("run_id") or payload.get("review_replay"):
+        return []
+    run = RunLogContext(run_id=str(payload["run_id"]), node=node, subject_kind="ticket", subject_ref=str(ticket),
+                        pr_ref=str(facts["pr"]) if facts.get("pr") else None, outcome=outcome,
+                        metadata={"stage": facts.get("stage"), "branch": facts.get("branch")})
+    return logs.trailer_links(logs.publish(config, run, {"handoff.json": json.dumps(payload, default=str)}))
+
+
+def bound_system(config, e, built):
+    """The built extra instance `bind.effects` sends effect `e` to (`systems.route`), else None: the copy's own tracker
+    or vcs applies it. `built` caches the instances of one apply."""
+    route = systems_mod.route(config, None, "effects", e["kind"], effects_mod.target(e))
+    if route.instance is None:
+        return None
+    if route.instance not in built:
+        made = systems_mod.load(config, route.instance)
+        if isinstance(made, list):
+            raise Bad(f"bind.effects.{e['kind']}: " + "; ".join(made))
+        built[route.instance] = made
+    return built[route.instance]
+
+
+def apply(name, outcome, payload, tracker, nodes, focus=None, tier=None, config=None):
     node = load_node(name, nodes)
     if outcome not in node["outcomes"]:
         raise Bad(f"unknown outcome: {outcome}" + (" (a reply cannot ask)" if outcome == "ask" and name.startswith("reply-") else ""))
@@ -986,13 +1015,19 @@ def apply(name, outcome, payload, tracker, nodes, focus=None, tier=None):
                                                                "round": payload.get("round"),
                                                                "review_replay": True}))
     # `notify` effects are not written as such: gate.send replaces each with a comment, so check that comment
-    unsupported = next((e["kind"] for e in effects + after
-                        if not supports({**e, "kind": "comment"} if e["kind"] == "notify" else e)), None)
+    built = {}  # extra system instances `bind:` sends effects to; they serve what the copy's own tracker does not
+    routed = {id(e): inst for e in effects + after if config and (inst := bound_system(config, e, built)) is not None}
+    unsupported = next((e["kind"] for e in effects + after if id(e) not in routed
+                        and not supports({**e, "kind": "comment"} if e["kind"] == "notify" else e)), None)
     why = (None if replay else matches(node, facts, {**payload, "id": payload.get("event")}, out)) \
         or (f"unknown effect: {unsupported}" if unsupported else None) or merge_refused(effects, facts, tracker)
     if why:
         return NO_GO, {"applied": False, "reason": why}
     after = [*after, *lesson_effects(ticket, name, payload)]  # after the outcome's effects: never its notification text
+    links = run_log_links(config, name, outcome, payload, facts, ticket)
+    if links and (carrier := next((e for e in effects if e["kind"] in ("comment", "review")), None)):
+        field = "value" if carrier["kind"] == "comment" else "summary"
+        carrier[field] = f"{carrier.get(field) or ''}\n\n" + "\n".join(links)  # before the `Factory-Run:` trailer
     failures, posted = [], []
     for send in registry.hook("gate.send"):  # notify: the sends, each effect replaced by its `[factory]` comment
         effects, failed, sent = send(effects, tracker, ticket, name)
@@ -1006,7 +1041,7 @@ def apply(name, outcome, payload, tracker, nodes, focus=None, tier=None):
         if payload.get("review_replay") and e["kind"] == "review":
             continue  # the marker proves this review already landed
         try:
-            if tracker.apply(e):
+            if (effects_mod.apply(routed[id(e)], e) if id(e) in routed else tracker.apply(e)):
                 written.append(e["kind"])
             skipped += [f"{e['kind']}: {x}" for x in e.get("skipped") or []]
         except Exception as error:
@@ -1546,7 +1581,7 @@ def main(argv):
                 out_name = a.outcome or outcome_of(h)
             else:
                 payload, out_name = read(a.payload or "", "payload"), a.outcome or ""
-            code, out = apply(a.node, out_name, payload, tracker, nodes, a.focus, a.tier)
+            code, out = apply(a.node, out_name, payload, tracker, nodes, a.focus, a.tier, config)
             path and Path(path).write_text(json.dumps(tracker.tickets))
     except scopes.OutOfScope as e:  # #1069: a ticket of no environment is left alone; a check must not go
         reason = SKIP.format(ticket=e.args[0])

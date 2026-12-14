@@ -18,10 +18,10 @@ system: `plugin_handlers` groups the effects a plugin turns into core ones befor
 route, reply, skip; notify: resolve), `plugin_target` finds the plugin that rewrites an `on: <trigger>` effect
 (comments: `on: mention`), and the `gate.send` hook sends after the match check (notify).
 """
-import importlib
 import re
 
 import derive
+import plugins
 from tag import current as tag_text, has_tag, same_text, tagged, untag  # noqa: F401  (re-exported: one tag helper, #1365)
 
 # The target of an effect without `on:`: the kinds that write a pull request act on the ticket's PR.
@@ -58,8 +58,7 @@ def spec(system, e):
 def _call(x, system, e, ctx):
     fn = x.apply
     if isinstance(fn, str):
-        mod, _, name = fn.partition(":")
-        fn = getattr(importlib.import_module(mod), name)
+        fn = plugins.load(fn)
     return fn(system, e, ctx)
 
 
