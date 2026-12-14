@@ -41,6 +41,8 @@ def store(c, tracker=None, run=None):
 
 class YouTrackTracker:
     """The `youtrack` tracker the registry provides: only `from_config`, which returns the gate tracker."""
+    effects = YouTrackTicketStore.effects
+    delegates_to_vcs = True
 
     @classmethod
     def from_config(cls, path=None, run=None, tracker=None, yt_run=None, descriptor=None):

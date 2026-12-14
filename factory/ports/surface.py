@@ -21,3 +21,6 @@ class Surface(Protocol):
 
     def outputs(self) -> set:
         """The node `output:` values this surface supports."""
+
+    def trigger(self, native: dict) -> dict | None:
+        """Compile one resolved native event dict into this surface's trigger, or None when unsupported."""
